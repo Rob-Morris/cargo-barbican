@@ -90,7 +90,7 @@ a clean install from the published tag; that remote install is the deployment
 proof that the release identity advertised in user documentation is usable.
 
 ```bash
-cargo install --locked \
+cargo +1.95.0 install --locked \
   --git https://github.com/Rob-Morris/cargo-barbican --tag vX.Y.Z \
   --root /tmp/barbican-install-proof cargo-barbican
 ```

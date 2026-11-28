@@ -316,6 +316,13 @@ exit 0 for an invocation-scoped review workflow, but it still fails any
   exact direct-package identities are unavailable; unresolved crates.io and
   non-crates.io source gaps remain neutral unclassified facts rather than being
   labelled enforced or observational
+- explicit about unsupported policy identities: a structurally valid
+  selected lockfile and a matching frozen Cargo snapshot support observation
+  of dependency surfaces even when an exact package identity is unavailable.
+  The reduced report shows unresolved declarations and reviewed-targets file
+  presence. It carries no coverage or allowance verdicts. Enforcement fails
+  at the inventory stage. The shared strict lockfile API still requires exact
+  package specs
 
 `cargo barbican audit` is currently:
 

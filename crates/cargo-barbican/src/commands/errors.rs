@@ -12,6 +12,7 @@ use crate::crates_io_http::CRATES_IO_BASE_URL_ENV;
 pub enum CommandError {
     ToolchainIntake(String),
     PinEdit(String),
+    InventoryObservation(String),
     CargoHomeUnresolved,
     CargoLockfileSelection(String),
     CargoConfigRead {
@@ -100,6 +101,9 @@ impl fmt::Display for CommandError {
                 "toolchain intake: {}",
                 escape_diagnostic_for_terminal(detail)
             ),
+            Self::InventoryObservation(detail) => {
+                formatter.write_str(&escape_diagnostic_for_terminal(detail))
+            }
             Self::PinEdit(detail) => write!(
                 formatter,
                 "reviewed pin edit: {}",
@@ -322,7 +326,7 @@ impl std::error::Error for CommandError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::ToolchainIntake(_) => None,
-            Self::PinEdit(_) => None,
+            Self::PinEdit(_) | Self::InventoryObservation(_) => None,
             Self::CargoHomeUnresolved => None,
             Self::CargoLockfileSelection(_) => None,
             Self::CargoConfigRead { source, .. } => Some(source),

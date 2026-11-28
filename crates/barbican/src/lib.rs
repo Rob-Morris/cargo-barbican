@@ -74,14 +74,16 @@ pub use inventory::{
     INVENTORY_ADVISORY_SOON_TO_EXPIRE_DAYS, Inventory, InventoryAdvisoryException,
     InventoryAdvisoryExceptionStatus, InventoryCoverageFloor, InventoryDeclaredSurface,
     InventoryDirectDependency, InventoryDirectRequirements, InventoryGap, InventoryGraphFacts,
-    InventoryLiveSurface, InventoryNonCratesIoSource, InventoryReadinessSummary,
-    InventoryResolvedCrate, InventoryReviewedFamily, InventoryRollup, ReviewRecordFact,
-    WorkspacePackageIdentity, build_inventory, build_inventory_graph_facts,
+    InventoryLiveSurface, InventoryNonCratesIoSource, InventoryObservedSurface,
+    InventoryReadinessSummary, InventoryResolvedCrate, InventoryReviewedFamily, InventoryRollup,
+    ReviewRecordFact, WorkspacePackageIdentity, build_inventory, build_inventory_graph_facts,
+    observe_inventory_surfaces,
 };
 pub use iso_date::{IsoDateError, format_iso_date, parse_iso_date};
 pub use lockfile::{
-    CRATES_IO_SOURCE, LockedChecksumChange, LockedDependency, LockedPackage, Lockfile,
-    LockfileError, added_crates_io_specs, changed_crates_io_checksums, parse_lockfile,
+    CRATES_IO_SOURCE, InventoryLockSnapshot, InventoryLockfile, LockedChecksumChange,
+    LockedDependency, LockedPackage, Lockfile, LockfileError, added_crates_io_specs,
+    changed_crates_io_checksums, parse_inventory_lockfile, parse_lockfile,
 };
 pub use manifest::{
     CargoDependencySourceKind, CargoManifestDependency, CargoManifestDirectRequirement,

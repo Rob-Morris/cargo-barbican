@@ -752,6 +752,13 @@ impl CommandRunner for FakeCommandRunner {
             .map_err(runner_exit)
     }
 
+    fn cargo_metadata_frozen_for_observation(
+        &self,
+        current_dir: &Path,
+    ) -> Result<String, cargo_barbican::RunnerError> {
+        self.cargo_metadata_frozen(current_dir)
+    }
+
     fn cargo_locate_project_workspace(
         &self,
         current_dir: &Path,

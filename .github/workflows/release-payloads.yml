@@ -38,7 +38,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked --release --bin cargo-barbican
+          # RUSTSEC-2026-0620 review requires the stable Dalek build.
+          compiler=$(rustup which --toolchain 1.95.0 rustc)
+          compiler_version=$("$compiler" --version --verbose)
+          printf '%s\n' "$compiler_version"
+          grep -Fxq 'release: 1.95.0' <<<"$compiler_version"
+          RUSTC="$compiler" RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= RUSTC_BOOTSTRAP=-1 \
+            CARGO_ENCODED_RUSTFLAGS= cargo +1.95.0 build --locked --release --bin cargo-barbican
+          for receipt in target/release/build/curve25519-dalek-*/output; do
+            grep -F 'cargo:rustc-cfg=curve25519_dalek_backend=' "$receipt"
+            if grep -Fxq 'cargo:rustc-cfg=nightly' "$receipt"; then
+              echo 'Dalek nightly backend is outside the reviewed release build' >&2
+              exit 1
+            fi
+          done
           cargo metadata --locked --offline --format-version 1 > "$RUNNER_TEMP/metadata.json"
           python3 -I -B scripts/release_protocol.py notices --metadata "$RUNNER_TEMP/metadata.json" --output "$RUNNER_TEMP/LICENSES.txt"
           python3 -I -B scripts/release_protocol.py capture --directory "$RUNNER_TEMP/payload" \

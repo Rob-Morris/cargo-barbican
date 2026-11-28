@@ -23,8 +23,12 @@ impl ExactCrateSpec {
     }
 
     pub fn is_native_sys(&self) -> bool {
-        self.crate_name.ends_with("-sys")
+        is_native_sys_name(&self.crate_name)
     }
+}
+
+pub(crate) fn is_native_sys_name(name: &str) -> bool {
+    name.ends_with("-sys")
 }
 
 /// The one native-sys execution-surface rule: a crate counts as native-sys

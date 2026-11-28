@@ -16,15 +16,15 @@ are macOS15+ ARM64 and GNU Linux x86-64 glibc2.35+ with libgcc_s.so.1.
 - uses: Rob-Morris/cargo-barbican@fb138d380fd004be6fb1d93da5ceff2b540854cc
   id: barbican
   with:
-    version: 0.45.2
+    version: 0.45.3
 ```
 
 Use job `permissions: contents: read` and the exact `executable` output.
 Compiler/scanner provisioning remains separate. Cargo-scoped commands need
 already trusted rustup-managed `cargo`, `rustc` and `rustdoc` on PATH; select the
 consumer's exact accepted compiler independently. An explicit source installation
-(`cargo install --git ... --locked`) compiles the locked graph, requiring a
-trusted compiler, build time and disk. Setup never falls back to that route.
+(`cargo +1.95.0 install --git ... --locked`) compiles the locked graph with
+the already trusted stable compiler and requires build time and disk. Setup never falls back to that route.
 
 For admission-enabled CI, provision Barbican with an already trusted compiler
 and use the [maintainer-dispatched bootstrap](ci.md#maintainer-dispatched-admission)
@@ -135,7 +135,7 @@ Follow [Adoption](adoption.md) for the ordered new/existing project journey.
 Install this release using its immutable identity:
 
 ```bash
-cargo install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.45.2 cargo-barbican
+cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.45.3 cargo-barbican
 ```
 
 Init preserves regular policy/process/template files and completed records.
@@ -149,7 +149,7 @@ release into a scratch area. This does not assume an upstream checkout:
 
 ```sh
 barbican_source=$(mktemp -d)
-git clone --depth 1 --branch v0.45.2 \
+git clone --depth 1 --branch v0.45.3 \
   https://github.com/Rob-Morris/cargo-barbican "$barbican_source/upstream"
 # Review templates in "$barbican_source/upstream/templates" before copying.
 ```
@@ -170,7 +170,7 @@ and copying desired files.
 
 ## Versioning and re-sync
 
-Every shipped template carries `Synced from cargo-barbican v0.45.2` provenance.
+Every shipped template carries `Synced from cargo-barbican v0.45.3` provenance.
 The process README and record template are consumer-owned and may be tailored.
 On upgrade, install the reviewed immutable release, obtain its templates in a
 scratch checkout as above, and review diffs before merging desired changes.

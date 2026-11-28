@@ -1289,3 +1289,412 @@ fn pending_records_and_degraded_graphs_do_not_suggest_duplicate_pin_add() {
     assert!(!actions.contains("pin add"));
     assert!(!actions.contains("use `pin refresh`"));
 }
+
+#[test]
+fn inventory_observes_cargo_packages_without_a_strict_policy_identity() {
+    let temp_dir = fresh_temp_dir();
+    let root = temp_dir.canonicalize().expect("canonical fixture root");
+    for (path, manifest) in [
+        (
+            "",
+            r#"
+[package]
+name = "inventory-root"
+version = "0.1.0"
+edition = "2024"
+[workspace]
+exclude = ["cafe", "plain"]
+[dependencies]
+"café-sys" = { path = "cafe" }
+plain = { path = "plain" }
+"#,
+        ),
+        (
+            "cafe",
+            "[package]\nname = \"café-sys\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        ),
+        (
+            "plain",
+            "[package]\nname = \"plain\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[lib]\nproc-macro = true\n",
+        ),
+    ] {
+        let package = root.join(path);
+        fs::create_dir_all(package.join("src")).unwrap();
+        fs::write(package.join("Cargo.toml"), manifest).unwrap();
+        fs::write(
+            package.join("src/lib.rs"),
+            "compile_error!(\"inventory must not compile fixture packages\");",
+        )
+        .unwrap();
+    }
+    for path in ["build.rs", "cafe/build.rs"] {
+        fs::write(
+            root.join(path),
+            "compile_error!(\"inventory must not compile fixture build scripts\");",
+        )
+        .unwrap();
+    }
+    write_toolchain_pin(&root);
+    let generated = std::process::Command::new(env!("CARGO"))
+        .current_dir(&root)
+        .args(["generate-lockfile", "--offline"])
+        .output()
+        .unwrap();
+    assert!(generated.status.success(), "{generated:?}");
+    let lock_path = root.join("Cargo.lock");
+    let lock = fs::read(&lock_path).unwrap();
+    fs::create_dir(root.join(".cargo")).unwrap();
+    fs::write(
+        root.join(".cargo/config.toml"),
+        "unstable.json-target-spec = true\n[build]\nrustflags = ['--barbican-inventory-invalid-test-flag']\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_cargo-barbican"))
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let plain = run(&["inventory"]);
+    assert!(plain.status.success(), "{plain:?}");
+    assert!(plain.stderr.is_empty(), "{plain:?}");
+    let report = String::from_utf8(plain.stdout).unwrap();
+    assert!(report.contains("Reviewed-targets file: absent"), "{report}");
+
+    fs::write(root.join("reviewed-targets.toml"), "[rust]\n").unwrap();
+    let plain = run(&["inventory"]);
+    assert!(plain.status.success(), "{plain:?}");
+    assert!(plain.stderr.is_empty(), "{plain:?}");
+    let report = String::from_utf8(plain.stdout).unwrap();
+    for expected in [
+        "Policy coverage: unavailable",
+        "Exact direct-dependency classification: unavailable",
+        "Reviewed-targets file: present",
+        "Manifest dependency declarations (unresolved):",
+        "café-sys Cargo.toml:dependencies (path dependency)",
+        "plain Cargo.toml:dependencies (path dependency)",
+        "café-sys@0.1.0 — build-rs [source: local path]",
+        "café-sys@0.1.0 — native-sys [source: local path]",
+        "plain@0.1.0 — proc-macro [source: local path]",
+    ] {
+        assert!(report.contains(expected), "missing {expected}:\n{report}");
+    }
+    for unexpected in [
+        "inventory-root@",
+        "declared allowed surfaces:",
+        "Reviewed-policy findings:",
+        "uncovered transitive",
+        "pin add",
+        "Inventory:",
+        "file://",
+        root.to_str().unwrap(),
+    ] {
+        assert!(
+            !report.contains(unexpected),
+            "unexpected {unexpected}:\n{report}"
+        );
+    }
+
+    let enforced = run(&["inventory", "--enforce"]);
+    assert_eq!(enforced.status.code(), Some(1), "{enforced:?}");
+    assert!(enforced.stderr.is_empty(), "{enforced:?}");
+    let enforced = String::from_utf8(enforced.stdout).unwrap();
+    assert_eq!(
+        enforced.strip_suffix("Inventory: FAIL (direct-dependency coverage floor)\n"),
+        Some(report.as_str()),
+    );
+
+    for command in ["policy-check", "pre-release"] {
+        let gated = run(&["gatehouse", command]);
+        assert_eq!(gated.status.code(), Some(1), "{gated:?}");
+        assert!(gated.stderr.is_empty(), "{gated:?}");
+        let stdout = String::from_utf8(gated.stdout).unwrap();
+        assert!(stdout.contains(&enforced), "{stdout}");
+        assert!(
+            stdout.contains(&format!("Gatehouse {command}: FAIL (inventory)")),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("Step 3/4"), "{stdout}");
+    }
+    assert_eq!(fs::read(lock_path).unwrap(), lock);
+    assert!(!root.join("target").exists());
+}
+
+const OBSERVATION_LOCK: &str = r#"
+version = 4
+[[package]]
+name = "inventory-root"
+version = "0.1.0"
+dependencies = ["café"]
+[[package]]
+name = "café"
+version = "0.1.0"
+"#;
+
+fn write_observation_fixture(root: &Path, lock: &str) {
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"inventory-root\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(root.join("Cargo.lock"), lock).unwrap();
+}
+
+fn observation_metadata(root: &Path) -> serde_json::Value {
+    serde_json::json!({
+        "workspace_root": root,
+        "workspace_members": ["root"],
+        "packages": [
+            {"name": "inventory-root", "version": "0.1.0", "id": "root", "targets": [{"kind": ["lib"]}]},
+            {"name": "café", "version": "0.1.0", "id": "cafe", "targets": [{"kind": ["custom-build"]}]}
+        ],
+        "resolve": {"nodes": [
+            {"id": "root", "deps": [{"name": "café", "pkg": "cafe"}]},
+            {"id": "cafe", "deps": []}
+        ]}
+    })
+}
+
+#[test]
+fn inventory_refuses_observations_when_lock_evidence_is_invalid() {
+    for (lock, expected) in [
+        (
+            format!("{OBSERVATION_LOCK}\nchecksum = \"not-a-checksum\"\n"),
+            "invalid Cargo.lock checksum",
+        ),
+        (
+            OBSERVATION_LOCK.replace("\"café\"]", "\"missing\"]"),
+            "matches no package",
+        ),
+        (
+            format!("{OBSERVATION_LOCK}\ndependencies = [\"missing\"]\n"),
+            "matches no package",
+        ),
+        (
+            OBSERVATION_LOCK.replace("version = 4", "version = 5"),
+            "version 5 is unsupported",
+        ),
+    ] {
+        let temp_dir = fresh_temp_dir();
+        let root = temp_dir.canonicalize().unwrap();
+        write_observation_fixture(&root, &lock);
+        let runner = FakeCommandRunner::default()
+            .with_frozen_metadata(observation_metadata(&root).to_string());
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let exit = run_cli_with_runner(
+            Cli::parse_from(["cargo-barbican", "inventory"]),
+            &root,
+            &FakeCratesIoClient::default(),
+            &runner,
+            &mut stdout,
+            &mut stderr,
+        )
+        .unwrap();
+        assert_eq!(exit, ExitCode::from(1));
+        assert!(stdout.is_empty());
+        assert_eq!(runner.frozen_metadata_calls(), 0);
+        let stderr = String::from_utf8(stderr).unwrap();
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+}
+
+#[test]
+fn inventory_refuses_observations_when_frozen_metadata_cannot_corroborate_lock() {
+    let temp_dir = fresh_temp_dir();
+    let root = temp_dir.canonicalize().unwrap();
+    write_observation_fixture(&root, OBSERVATION_LOCK);
+    let metadata = observation_metadata(&root);
+    let mut wrong_source = metadata.clone();
+    wrong_source["packages"][1]["source"] = "git+https://user:secret@example.invalid/repo".into();
+    let mut wrong_edge = metadata.clone();
+    wrong_edge["resolve"]["nodes"][0]["deps"][0]["pkg"] = "root".into();
+    let mut wrong_root = metadata.clone();
+    wrong_root["workspace_root"] = "/other/workspace".into();
+    let mut missing_edge = metadata.clone();
+    missing_edge["resolve"]["nodes"][0]["deps"] = serde_json::json!([]);
+    let mut missing_targets = metadata.clone();
+    missing_targets["packages"][1]["targets"] = serde_json::json!([]);
+    let mut missing_graph = metadata;
+    missing_graph["resolve"] = serde_json::Value::Null;
+
+    for (runner, expected) in [
+        (
+            FakeCommandRunner::default().with_frozen_metadata_error("private delegate detail"),
+            "frozen Cargo metadata failed",
+        ),
+        (
+            FakeCommandRunner::default().with_frozen_metadata(wrong_source.to_string()),
+            "does not match the selected Cargo.lock graph",
+        ),
+        (
+            FakeCommandRunner::default().with_frozen_metadata(wrong_edge.to_string()),
+            "does not match the selected Cargo.lock graph",
+        ),
+        (
+            FakeCommandRunner::default().with_frozen_metadata(missing_edge.to_string()),
+            "does not match the selected Cargo.lock graph",
+        ),
+        (
+            FakeCommandRunner::default().with_frozen_metadata(missing_targets.to_string()),
+            "does not match the selected Cargo.lock graph",
+        ),
+        (
+            FakeCommandRunner::default().with_frozen_metadata(wrong_root.to_string()),
+            "different workspace root",
+        ),
+        (
+            FakeCommandRunner::default().with_frozen_metadata(missing_graph.to_string()),
+            "did not include a resolve graph",
+        ),
+    ] {
+        let (exit, stdout, stderr) = run_inventory_with_runner(&root, &runner);
+        assert_eq!(exit, ExitCode::from(1));
+        assert!(stdout.is_empty());
+        assert!(stderr.contains(expected), "{stderr}");
+        for hidden in ["private delegate detail", "user:secret", "other/workspace"] {
+            assert!(!stderr.contains(hidden), "{stderr}");
+        }
+    }
+}
+
+#[test]
+fn inventory_observation_keeps_distinct_ids_and_renders_safe_fields() {
+    let temp_dir = fresh_temp_dir();
+    let root = temp_dir.canonicalize().unwrap();
+    let mut lock = OBSERVATION_LOCK.replace(
+        "dependencies = [\"café\"]",
+        "dependencies = [\"café 0.1.0 (git+https://user:one@example.invalid/repo)\", \"café 0.1.0 (git+https://user:two@example.invalid/repo)\"]",
+    );
+    lock.push_str(
+        r#"
+source = "git+https://user:one@example.invalid/repo"
+[[package]]
+name = "café"
+version = "0.1.0"
+source = "git+https://user:two@example.invalid/repo"
+"#,
+    );
+    write_observation_fixture(&root, &lock);
+    fs::write(
+        root.join("Cargo.toml"),
+        r#"
+[package]
+name = "inventory-root"
+version = "0.1.0"
+[dependencies]
+"renamed\u202Elabel" = { package = "café", git = "https://user:manifest-secret@example.invalid/repo" }
+"#,
+    )
+    .unwrap();
+    let metadata = serde_json::json!({
+        "workspace_root": root,
+        "workspace_members": ["root"],
+        "packages": [
+            {"name": "inventory-root", "version": "0.1.0", "id": "root", "targets": [{"kind": ["lib"]}]},
+            {"name": "café", "version": "0.1.0", "id": "private-id-one",
+                "source": "git+https://user:one@example.invalid/repo", "links": "native", "targets": [{"kind": ["custom-build"]}]},
+            {"name": "café", "version": "0.1.0", "id": "private-id-two",
+                "source": "git+https://user:two@example.invalid/repo", "links": "native", "targets": [{"kind": ["custom-build"]}]}
+        ],
+        "resolve": {"nodes": [
+            {"id": "root", "deps": [
+                {"name": "left", "pkg": "private-id-one"}, {"name": "right", "pkg": "private-id-two"}
+            ]},
+            {"id": "private-id-one", "deps": []},
+            {"id": "private-id-two", "deps": []}
+        ]}
+    });
+    let mut false_member = metadata.clone();
+    false_member["workspace_members"] = serde_json::json!(["root", "private-id-one"]);
+    let runner = FakeCommandRunner::default().with_frozen_metadata(false_member.to_string());
+    let (exit, stdout, stderr) = run_inventory_with_runner(&root, &runner);
+    assert_eq!(exit, ExitCode::from(1));
+    assert!(stdout.is_empty());
+    assert!(stderr.contains("does not match the selected Cargo.lock graph"));
+
+    let runner = FakeCommandRunner::default().with_frozen_metadata(metadata.to_string());
+    let (exit, stdout, stderr) = run_inventory_with_runner(&root, &runner);
+    assert_eq!(exit, ExitCode::SUCCESS, "{stderr}");
+    assert_eq!(
+        stdout
+            .lines()
+            .filter(
+                |line| line.contains("café@0.1.0 — native-sys [source: (unsupported Git source)]")
+            )
+            .count(),
+        2,
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(r"renamed\x202elabel (package café)"),
+        "{stdout}"
+    );
+    for hidden in [
+        "user:",
+        "manifest-secret",
+        "private-id",
+        "\u{202e}",
+        "https://",
+    ] {
+        assert!(!stdout.contains(hidden), "{stdout}");
+    }
+}
+
+#[test]
+fn inventory_observation_refuses_compiler_and_process_environment_overrides() {
+    for (runner, config, expected) in [
+        (
+            FakeCommandRunner::default().with_environment("RUSTC_WRAPPER", "/not-invoked"),
+            None,
+            "RUSTC_WRAPPER controls Cargo's Rust toolchain executable selection",
+        ),
+        (
+            FakeCommandRunner::default(),
+            Some("[build]\nrustc-workspace-wrapper = '/not-invoked'\n"),
+            "build.rustc-workspace-wrapper controls Cargo's Rust toolchain executable selection",
+        ),
+        (
+            FakeCommandRunner::default(),
+            Some("[env]\nPATH = { value = '/not-invoked', force = true }\n"),
+            "sets Cargo's [env] probe configuration",
+        ),
+        (
+            FakeCommandRunner::default(),
+            Some(
+                "[host]
+rustflags = ['--barbican-inventory-invalid-test-flag']
+",
+            ),
+            "sets Cargo's [host] probe configuration",
+        ),
+    ] {
+        let temp_dir = fresh_temp_dir();
+        let root = temp_dir.canonicalize().unwrap();
+        write_observation_fixture(&root, OBSERVATION_LOCK);
+        if let Some(config) = config {
+            fs::create_dir(root.join(".cargo")).unwrap();
+            fs::write(root.join(".cargo/config.toml"), config).unwrap();
+        }
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let exit = run_cli_with_runner(
+            Cli::parse_from(["cargo-barbican", "inventory"]),
+            &root,
+            &FakeCratesIoClient::default(),
+            &runner,
+            &mut stdout,
+            &mut stderr,
+        )
+        .unwrap();
+
+        assert_eq!(exit, ExitCode::from(1));
+        assert_eq!(runner.frozen_metadata_calls(), 0);
+        assert!(stdout.is_empty());
+        let stderr = String::from_utf8(stderr).unwrap();
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(!stderr.contains("/not-invoked"), "{stderr}");
+    }
+}

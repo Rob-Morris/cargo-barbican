@@ -933,6 +933,21 @@ cargo barbican inventory [--enforce]
     package identities as not collected. Uncovered crates.io packages and
     non-crates.io sources are then labelled unclassified rather than asserted
     to be direct, transitive, enforced, or observational.
+    If a Cargo package name cannot be represented as an exact Barbican policy
+    identity, inventory may still report observations. The selected lockfile
+    must be structurally valid and unchanged, and frozen Cargo metadata must
+    agree with it. Both modes then show observed dependency execution surfaces,
+    unresolved manifest dependency declarations, and whether
+    `reviewed-targets.toml` is present. Coverage and exact direct classification
+    are unavailable, so the report omits coverage counts, allowance verdicts,
+    family bindings, and pin suggestions. Plain inventory returns 0 for this
+    report. `--enforce` reports the same observations and returns 1, so both
+    Gatehouse workflows stop at inventory. Unavailable or contradictory
+    frozen metadata in this case prevents the observation report. The
+    observation path refuses Cargo compiler executable overrides and nonempty
+    Cargo `[env]` or `[host]` configuration before collection. The unfiltered
+    frozen metadata call excludes user Rust flags and disables Cargo's
+    experimental JSON target specifications for compiler probes.
     The summary labels the direct-dependency coverage-floor readiness,
     uncovered direct and external direct blockers, observational uncovered
     transitive backlog, observational undeclared execution surfaces, and other
@@ -1415,9 +1430,11 @@ contract, not a routine rewording.
   when `--format text` is selected
 - `Inventory: PASS (direct-dependency coverage floor)` / `Inventory: FAIL
   (direct-dependency coverage floor)` — printed whenever inventory coverage
-  enforcement is active: standalone `inventory --enforce` or the first step of
-  `gatehouse pre-release`. Plain `inventory` never prints an `Inventory:` line
-  and always exits 0.
+  enforcement produces a verdict. This applies to standalone
+  `inventory --enforce` and to the inventory stage after toolchain
+  conformance in `gatehouse policy-check` and `gatehouse pre-release`.
+  Plain `inventory` omits the verdict and exits 0 when it can produce a
+  report. Operational errors exit nonzero.
 - `cargo barbican audit --format json` emits a stable JSON report on stdout.
   Its top-level `schema_version` identifies the JSON contract version. Adding,
   removing, or renaming fields, changing field meaning, or changing existing

@@ -58,6 +58,10 @@ pub trait CommandRunner {
     fn rustdoc_verbose_version(&self, current_dir: &Path) -> Result<String, RunnerError>;
     fn cargo_metadata(&self, current_dir: &Path) -> Result<String, RunnerError>;
     fn cargo_metadata_frozen(&self, current_dir: &Path) -> Result<String, RunnerError>;
+    fn cargo_metadata_frozen_for_observation(
+        &self,
+        current_dir: &Path,
+    ) -> Result<String, RunnerError>;
     fn cargo_locate_project_workspace(
         &self,
         current_dir: &Path,
@@ -230,10 +234,20 @@ impl CommandRunner for RealCommandRunner {
     }
 
     fn cargo_metadata_frozen(&self, current_dir: &Path) -> Result<String, RunnerError> {
-        run_cargo_command(
-            current_dir,
-            ["metadata", "--format-version", "1", "--frozen"],
-        )
+        stdout_from_output(run_prepared_command(frozen_metadata_command(current_dir))?)
+    }
+
+    fn cargo_metadata_frozen_for_observation(
+        &self,
+        current_dir: &Path,
+    ) -> Result<String, RunnerError> {
+        let mut command = frozen_metadata_command(current_dir);
+        // Cargo treats an explicitly empty value as the highest-priority flag
+        // source. The unfiltered graph does not depend on compiler flags.
+        command
+            .env("CARGO_ENCODED_RUSTFLAGS", "")
+            .args(["--config", "unstable.json-target-spec=false"]);
+        stdout_from_output(run_prepared_command(command)?)
     }
 
     fn cargo_locate_project_workspace(
@@ -426,6 +440,12 @@ fn run_cargo_command_status<const N: usize>(
     command.args(args);
 
     stdout_from_output(run_prepared_command(command)?).map(|_| ())
+}
+
+fn frozen_metadata_command(current_dir: &Path) -> ProcessCommand {
+    let mut command = prepared_cargo_command(current_dir);
+    command.args(["metadata", "--format-version", "1", "--frozen"]);
+    command
 }
 
 fn run_cargo_test_locked(current_dir: &Path) -> Result<(), RunnerError> {

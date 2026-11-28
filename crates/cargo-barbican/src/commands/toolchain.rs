@@ -148,20 +148,6 @@ where
         ToolchainPinState::Valid(pin) => pin,
     };
 
-    if let Some(name) = CARGO_TOOLCHAIN_EXECUTABLE_CONTROLS
-        .iter()
-        .flat_map(|control| control.environment_names.iter().copied())
-        .find(|name| runner.environment_variable(name).is_some())
-    {
-        return toolchain_failure(
-            stdout,
-            stderr,
-            format!(
-                "{name} controls Cargo's Rust toolchain executable selection; unset it so {RUST_TOOLCHAIN_TOML} remains authoritative"
-            ),
-        );
-    }
-
     let cargo_configs = match establish_toolchain_config_snapshot(current_dir, runner) {
         Ok(configs) => configs,
         Err(detail) => return toolchain_failure(stdout, stderr, detail),
@@ -253,13 +239,22 @@ where
     }))
 }
 
-fn establish_toolchain_config_snapshot<R>(
+pub(super) fn establish_toolchain_config_snapshot<R>(
     current_dir: &Path,
     runner: &R,
 ) -> Result<Vec<EffectiveCargoConfig>, String>
 where
     R: CommandRunner + ?Sized,
 {
+    if let Some(name) = CARGO_TOOLCHAIN_EXECUTABLE_CONTROLS
+        .iter()
+        .flat_map(|control| control.environment_names.iter().copied())
+        .find(|name| runner.environment_variable(name).is_some())
+    {
+        return Err(format!(
+            "{name} controls Cargo's Rust toolchain executable selection; unset it before retrying"
+        ));
+    }
     let Some(cargo_home) = cargo_home_from_environment(|name| runner.environment_variable(name))
     else {
         return Err(
@@ -287,7 +282,7 @@ fn establish_toolchain_config_snapshot_with_home(
             }
             Ok(Some(key)) => {
                 return Err(format!(
-                    "{} {key} controls Cargo's Rust toolchain executable selection; remove it so {RUST_TOOLCHAIN_TOML} remains authoritative",
+                    "{} {key} controls Cargo's Rust toolchain executable selection; remove it before retrying",
                     config.display_path
                 ));
             }

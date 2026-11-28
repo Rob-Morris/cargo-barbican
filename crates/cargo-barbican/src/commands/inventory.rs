@@ -7,9 +7,10 @@ use std::process::ExitCode;
 use barbican::{
     BarbicanConfig, CargoDenyCheck, CargoDenyLicensesPosture, CargoManifestDirectRequirement,
     CargoManifestError, CargoManifestPackage, Inventory, InventoryAdvisoryExceptionStatus,
-    InventoryDirectRequirements, InventoryGap, InventoryReadinessSummary, OffsetDateTime,
-    WorkspacePackageIdentity, build_inventory, build_inventory_graph_facts,
-    check_reviewed_rust_targets, deny_toml_declares_licenses_policy, parse_cargo_metadata,
+    InventoryDirectRequirements, InventoryGap, InventoryLockSnapshot, InventoryLockfile,
+    InventoryReadinessSummary, OffsetDateTime, WorkspacePackageIdentity, build_inventory,
+    build_inventory_graph_facts, check_reviewed_rust_targets, deny_toml_declares_licenses_policy,
+    observe_inventory_surfaces, parse_cargo_metadata, parse_inventory_lockfile,
     parse_manifest_package_identity, parse_workspace_dependency_requirements,
     parse_workspace_package_version,
 };
@@ -17,11 +18,11 @@ use barbican::{
 use crate::cli::REVIEWED_TARGETS_CONFIG_FILE;
 use crate::command_runner::CommandRunner;
 
+use super::loaders::load_lockfile_text_from_path;
 use super::{
     CommandError, NativeDelegatedIgnore, check_review_record_paths, escape_render_field,
-    load_config, load_current_lockfile, load_manifest_texts_from_root,
-    load_native_delegated_ignores, load_reviewed_targets, parse_manifest_requirements,
-    read_optional_text_no_symlink,
+    load_config, load_manifest_texts_from_root, load_native_delegated_ignores,
+    load_reviewed_targets, parse_manifest_requirements, read_optional_text_no_symlink,
 };
 
 pub(super) fn run_inventory<R: CommandRunner + ?Sized>(
@@ -35,13 +36,43 @@ pub(super) fn run_inventory<R: CommandRunner + ?Sized>(
     let user_deny_toml = read_optional_text_no_symlink(current_dir, Path::new("deny.toml"))
         .map_err(CommandError::Io)?;
     let native_ignores = load_native_delegated_ignores(current_dir)?;
-    let lockfile = load_current_lockfile(current_dir, Path::new("Cargo.lock"))?;
+    let lockfile_path = current_dir.join("Cargo.lock");
+    let lockfile_text = load_lockfile_text_from_path(&lockfile_path, "Cargo.lock")?;
+    let lockfile =
+        parse_inventory_lockfile(&lockfile_text).map_err(|source| CommandError::LockfileParse {
+            path: "Cargo.lock".to_owned(),
+            source,
+        })?;
     let manifest_texts = load_manifest_texts_from_root(current_dir)?;
     let manifest_requirements = parse_manifest_requirements(&manifest_texts)?;
     let workspace_requirements = parse_workspace_requirements(&manifest_texts)?;
     let workspace_packages = parse_workspace_packages(&manifest_texts)?;
     let reviewed_targets =
         load_reviewed_targets(current_dir, Path::new(REVIEWED_TARGETS_CONFIG_FILE))?;
+    let delegation_report = InventoryDelegationReport {
+        config: &config,
+        deny_toml_present: user_deny_toml.is_some(),
+        cargo_deny_resolution: resolve_cargo_deny_delegation(&config, user_deny_toml.as_deref())?,
+        native_ignores: &native_ignores,
+    };
+    let lockfile = match lockfile {
+        InventoryLockfile::Strict(lockfile) => lockfile,
+        InventoryLockfile::Observation(snapshot) => {
+            let observation_inputs = ObservationInputs {
+                lockfile: &snapshot,
+                lockfile_text: &lockfile_text,
+                declarations: [&manifest_requirements, &workspace_requirements],
+                reviewed_targets_present: reviewed_targets.is_some(),
+            };
+            return run_inventory_observation(
+                current_dir,
+                runner,
+                observation_inputs,
+                enforce,
+                stdout,
+            );
+        }
+    };
     let review_record_facts = reviewed_targets
         .as_ref()
         .map(|targets| check_review_record_paths(current_dir, targets))
@@ -70,12 +101,6 @@ pub(super) fn run_inventory<R: CommandRunner + ?Sized>(
     );
 
     let surface_report = build_surface_report(&inventory, &graph_collection);
-    let delegation_report = InventoryDelegationReport {
-        config: &config,
-        deny_toml_present: user_deny_toml.is_some(),
-        cargo_deny_resolution: resolve_cargo_deny_delegation(&config, user_deny_toml.as_deref())?,
-        native_ignores: &native_ignores,
-    };
     let readiness = inventory.readiness_summary();
     render_inventory(
         stdout,
@@ -106,6 +131,130 @@ pub(super) fn run_inventory<R: CommandRunner + ?Sized>(
     } else {
         ExitCode::from(1)
     })
+}
+
+struct ObservationInputs<'a> {
+    lockfile: &'a InventoryLockSnapshot,
+    lockfile_text: &'a str,
+    declarations: [&'a [CargoManifestDirectRequirement]; 2],
+    reviewed_targets_present: bool,
+}
+
+fn run_inventory_observation<R: CommandRunner + ?Sized>(
+    current_dir: &Path,
+    runner: &R,
+    inputs: ObservationInputs<'_>,
+    enforce: bool,
+    stdout: &mut dyn Write,
+) -> Result<ExitCode, CommandError> {
+    let configs = super::toolchain::establish_toolchain_config_snapshot(current_dir, runner)
+        .map_err(observation_error)?;
+    for config in &configs {
+        let control = barbican::cargo_config::cargo_config_metadata_probe_control_key(&config.text)
+            .map_err(|_| {
+                observation_error("unable to inspect Cargo metadata probe configuration")
+            })?;
+        if let Some(key) = control {
+            return Err(observation_error(format!(
+                "{} sets Cargo's [{key}] probe configuration; remove it before collecting observations",
+                config.display_path
+            )));
+        }
+    }
+    let metadata_json = runner
+        .cargo_metadata_frozen_for_observation(current_dir)
+        .map_err(|_| {
+            observation_error(
+                "frozen Cargo metadata failed; inspect the cached dependency inputs and retry",
+            )
+        })?;
+    let metadata = parse_cargo_metadata(&metadata_json)
+        .map_err(|_| observation_error("invalid frozen Cargo metadata JSON"))?;
+    if metadata.workspace_root() != Some(current_dir) {
+        return Err(observation_error(
+            "frozen Cargo metadata reported a different workspace root",
+        ));
+    }
+    let selected_lock =
+        load_lockfile_text_from_path(&current_dir.join("Cargo.lock"), "Cargo.lock")?;
+    if selected_lock != inputs.lockfile_text {
+        return Err(observation_error(
+            "the selected Cargo.lock changed during collection",
+        ));
+    }
+    let surfaces =
+        observe_inventory_surfaces(&metadata, inputs.lockfile).map_err(observation_error)?;
+
+    writeln!(
+        stdout,
+        "Policy coverage: unavailable — Cargo package identity is unsupported"
+    )
+    .map_err(CommandError::Io)?;
+    writeln!(
+        stdout,
+        "Exact direct-dependency classification: unavailable"
+    )
+    .map_err(CommandError::Io)?;
+    let presence = if inputs.reviewed_targets_present {
+        "present"
+    } else {
+        "absent"
+    };
+    writeln!(stdout, "Reviewed-targets file: {presence}").map_err(CommandError::Io)?;
+    writeln!(stdout, "Manifest dependency declarations (unresolved):").map_err(CommandError::Io)?;
+    if inputs
+        .declarations
+        .iter()
+        .all(|declarations| declarations.is_empty())
+    {
+        writeln!(stdout, "  none").map_err(CommandError::Io)?;
+    }
+    for declaration in inputs.declarations.into_iter().flatten() {
+        let name = escape_render_field(declaration.name());
+        let label = if declaration.dependency_key() == declaration.name() {
+            name
+        } else {
+            format!(
+                "{} (package {name})",
+                escape_render_field(declaration.dependency_key())
+            )
+        };
+        writeln!(
+            stdout,
+            "  - {label} {}:{} ({} dependency)",
+            escape_render_field(declaration.manifest_path()),
+            escape_render_field(declaration.section()),
+            declaration.source_kind(),
+        )
+        .map_err(CommandError::Io)?;
+    }
+    writeln!(stdout, "Execution surfaces observed:").map_err(CommandError::Io)?;
+    if surfaces.is_empty() {
+        writeln!(stdout, "  none").map_err(CommandError::Io)?;
+    }
+    for surface in surfaces {
+        writeln!(
+            stdout,
+            "  - {}@{} — {} [source: {}]",
+            escape_render_field(&surface.name),
+            escape_render_field(&surface.version),
+            surface.kind,
+            escape_render_field(&surface.source_description),
+        )
+        .map_err(CommandError::Io)?;
+    }
+
+    if enforce {
+        render_coverage_verdict(stdout, false)?;
+        return Ok(ExitCode::from(1));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn observation_error(detail: impl std::fmt::Display) -> CommandError {
+    CommandError::InventoryObservation(format!(
+        "policy coverage unavailable because Cargo package identity is unsupported; unable to report observations: {detail}"
+    ))
 }
 
 /// Renders the `--enforce` coverage-floor verdict beneath the standard report.
@@ -185,18 +334,16 @@ fn render_coverage_floor(
             }
         }
     }
-    let verdict = if coverage_floor.passed() {
-        "PASS"
-    } else {
-        "FAIL"
-    };
+    render_coverage_verdict(stdout, coverage_floor.passed())
+}
+
+fn render_coverage_verdict(stdout: &mut dyn Write, passed: bool) -> Result<(), CommandError> {
+    let verdict = if passed { "PASS" } else { "FAIL" };
     writeln!(
         stdout,
         "Inventory: {verdict} (direct-dependency coverage floor)"
     )
-    .map_err(CommandError::Io)?;
-
-    Ok(())
+    .map_err(CommandError::Io)
 }
 
 enum GraphCollection {

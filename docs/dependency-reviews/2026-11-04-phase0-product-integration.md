@@ -53,6 +53,32 @@ exception. Re-review sooner if the graph or verifier scope changes. Sequoia
 retains the affected RSA and `cx448` dependency families, and its LGPL licence
 falls outside the current allowlist.
 
+### 30 November 2026 Dalek advisory review
+
+The maintainer approved `RUSTSEC-2026-0620` for only the existing
+`curve25519-dalek 4.1.3` crates.io archive, SHA-256
+`97fb8b7c4503de7d6ae7b42ab72a5a59857b4c937ec27a3d4539dba95b5ab2be`, through
+**14 December 2026 UTC**. The cached archive matches both `Cargo.lock` and
+this reviewed family's checksum. An independent review checked applicability
+and the published dependency constraints.
+
+[RustSec](https://rustsec.org/advisories/RUSTSEC-2026-0620.html) describes an
+arithmetic error in the x86-64 AVX-512 backend. The authenticated 4.1.3 source
+selects that backend only in a nightly build with the applicable CPU support.
+The supported release builds select stable Rust 1.95.0. The macOS build is
+ARM64. The Linux build selects and checks the exact stable compiler,
+clears compiler wrappers and custom Rust flags, and corroborates the
+backend through the Dalek build-script output. The source-install
+instructions select the same stable compiler. Custom source-build compiler
+configuration and nightly builds are outside the scope of this review.
+
+The patched 5.1.0 release is outside [PGP 0.21.1's declared 4.x
+range](https://github.com/rpgp/rpgp/blob/v0.21.1/Cargo.toml). Its currently
+selected Ed25519 and X25519 packages also require 4.x. Review the full graph
+when an adoptable PGP release can select the fixed series, and remove the
+exception and the Linux build evidence check when the graph is remediated.
+Reassess sooner if the toolchain, build settings, or graph changes.
+
 ## Classification
 
 Elevated-risk: cryptographic parsing, compressed input, build scripts/proc

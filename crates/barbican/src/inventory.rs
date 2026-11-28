@@ -1,12 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::metadata::{metadata_packages, workspace_direct_dependencies};
+use crate::lockfile::InventoryLockSnapshot;
+use crate::metadata::{
+    MetadataPackageInfo, check_inventory_snapshot, metadata_packages, workspace_direct_dependencies,
+};
 use crate::review_record::ReviewRecordStatus;
 use crate::{
-    CargoDependencySourceKind, CargoManifestDirectRequirement, ExactCrateSpec,
-    ExecutionSurfaceKind, Lockfile, MetadataDirectDependency, MetadataPackageSurfaces,
-    ResolvedPackageIdentity, RustReviewedTargetsReport, Sha256Digest,
-    parse_exact_version_requirement,
+    CargoDependencySourceKind, CargoManifestDirectRequirement, CargoMetadata, CargoMetadataError,
+    ExactCrateSpec, ExecutionSurfaceKind, Lockfile, MetadataDirectDependency,
+    MetadataPackageSurfaces, ResolvedPackageIdentity, RustReviewedTargetsReport, Sha256Digest,
+    parse_exact_version_requirement, source_diagnostic,
 };
 use time::{Duration, OffsetDateTime};
 
@@ -893,7 +896,7 @@ pub fn build_inventory(
         let mut live_surfaces = Vec::new();
         for (identity, package_surfaces) in surfaces {
             let spec = identity.spec();
-            for surface in package_surfaces.surface_kinds(spec) {
+            for surface in package_surfaces.surface_kinds(spec.crate_name()) {
                 let declared = declared_surface_keys.contains(&(identity.clone(), surface));
                 if !declared {
                     gaps.push(InventoryGap::UndeclaredExecutionSurface {
@@ -958,34 +961,110 @@ fn advisory_exception_status(
 }
 
 pub fn build_inventory_graph_facts(
-    metadata: &crate::CargoMetadata,
+    metadata: &CargoMetadata,
     lockfile: &Lockfile,
-) -> Result<InventoryGraphFacts, crate::CargoMetadataError> {
-    let mut surfaces = BTreeMap::new();
-    for package in metadata_packages(metadata) {
-        if package.is_workspace_member {
-            continue;
-        }
-
-        let spec = ExactCrateSpec::from_parts(package.name, package.version).map_err(|source| {
-            crate::CargoMetadataError::InvalidPackageSpec {
-                package_id: format!("{}@{}", package.name, package.version),
-                source,
-            }
-        })?;
-        surfaces
-            .entry(ResolvedPackageIdentity::new(spec, package.source))
-            .and_modify(|existing: &mut MetadataPackageSurfaces| {
-                existing.union_with(&package.surfaces);
-            })
-            .or_insert(package.surfaces);
+) -> Result<InventoryGraphFacts, CargoMetadataError> {
+    let observations = collect_execution_surfaces(metadata);
+    if !observations.unsupported.is_empty() {
+        // A strict lock cannot corroborate an unrepresentable metadata identity.
+        return Err(CargoMetadataError::InventorySnapshotMismatch);
     }
-
     Ok(InventoryGraphFacts {
-        surfaces: Ok(surfaces),
+        surfaces: Ok(observations.exact),
         direct_dependencies: workspace_direct_dependencies(metadata, lockfile)
             .map_err(|error| error.to_string()),
     })
+}
+
+pub struct InventoryObservedSurface {
+    pub name: String,
+    pub version: String,
+    pub kind: ExecutionSurfaceKind,
+    pub source_description: String,
+}
+
+pub fn observe_inventory_surfaces(
+    metadata: &CargoMetadata,
+    snapshot: &InventoryLockSnapshot,
+) -> Result<Vec<InventoryObservedSurface>, CargoMetadataError> {
+    check_inventory_snapshot(metadata, snapshot)?;
+    let observations = collect_execution_surfaces(metadata);
+    let mut surfaces = Vec::new();
+    for (identity, package_surfaces) in observations.exact {
+        append_observed_surfaces(
+            &mut surfaces,
+            identity.spec().crate_name(),
+            identity.spec().version(),
+            identity.source(),
+            &package_surfaces,
+        );
+    }
+    for package in observations.unsupported.into_values() {
+        append_observed_surfaces(
+            &mut surfaces,
+            package.name,
+            package.version,
+            package.source,
+            &package.surfaces,
+        );
+    }
+    surfaces.sort_by(|left, right| {
+        (
+            &left.name,
+            &left.version,
+            left.kind,
+            &left.source_description,
+        )
+            .cmp(&(
+                &right.name,
+                &right.version,
+                right.kind,
+                &right.source_description,
+            ))
+    });
+    Ok(surfaces)
+}
+
+fn append_observed_surfaces(
+    output: &mut Vec<InventoryObservedSurface>,
+    name: &str,
+    version: &str,
+    source: Option<&str>,
+    surfaces: &MetadataPackageSurfaces,
+) {
+    for kind in surfaces.surface_kinds(name) {
+        output.push(InventoryObservedSurface {
+            name: name.to_owned(),
+            version: version.to_owned(),
+            kind,
+            source_description: source.map_or_else(
+                || "local path".to_owned(),
+                |source| source_diagnostic(Some(source)),
+            ),
+        });
+    }
+}
+
+#[derive(Default)]
+struct ExecutionSurfaceObservations<'a> {
+    exact: BTreeMap<ResolvedPackageIdentity, MetadataPackageSurfaces>,
+    unsupported: BTreeMap<&'a str, MetadataPackageInfo<'a>>,
+}
+
+fn collect_execution_surfaces(metadata: &CargoMetadata) -> ExecutionSurfaceObservations<'_> {
+    let mut observations = ExecutionSurfaceObservations::default();
+    for package in metadata_packages(metadata).filter(|package| !package.is_workspace_member) {
+        if let Ok(spec) = ExactCrateSpec::from_parts(package.name, package.version) {
+            observations
+                .exact
+                .entry(ResolvedPackageIdentity::new(spec, package.source))
+                .and_modify(|existing| existing.union_with(&package.surfaces))
+                .or_insert(package.surfaces);
+        } else {
+            observations.unsupported.insert(package.id, package);
+        }
+    }
+    observations
 }
 
 #[cfg(test)]

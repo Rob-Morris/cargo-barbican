@@ -110,6 +110,24 @@ pub fn cargo_config_defines_environment(
     }
 }
 
+pub fn cargo_config_metadata_probe_control_key(
+    text: &str,
+) -> Result<Option<&'static str>, CargoConfigError> {
+    let table = parse_cargo_config(text)?;
+    match table.get("env") {
+        None => {}
+        Some(toml::Value::Table(env)) if env.is_empty() => {}
+        Some(toml::Value::Table(_)) => return Ok(Some("env")),
+        Some(_) => return Err(CargoConfigError::InvalidEnvironmentTable),
+    }
+    // Unstable host configuration can take precedence over encoded Rust flags.
+    Ok(match table.get("host") {
+        None => None,
+        Some(toml::Value::Table(host)) if host.is_empty() => None,
+        Some(_) => Some("host"),
+    })
+}
+
 /// Returns the first cargo config key from [`SOURCE_OVERRIDE_KEYS`] present
 /// in the given `.cargo/config.toml` text, if any.
 pub fn cargo_config_source_override_key(

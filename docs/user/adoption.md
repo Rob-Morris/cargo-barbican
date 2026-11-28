@@ -162,6 +162,13 @@ and elevated-risk execution surfaces under reviewed-target policy first;
 routine transitive crates with no elevated-risk surface can follow later, once
 the direct and high-risk coverage gaps are closed.
 
+If inventory reports policy coverage as unavailable because of an unsupported
+Cargo package identity, use the observed execution surfaces for triage. The
+manifest rows show unresolved declarations and the policy-file line shows
+presence. The coverage floor stays blocked until exact dependency identities
+can be established. See the [inventory contract](../functional/cli.md) for
+the checks that allow the observation report.
+
 For each dependency family (a named group of one or more crates covered by
 one review record and one `reviewed-targets.toml` entry — see the
 [glossary](commands.md#glossary)) you want to bring under reviewed-target

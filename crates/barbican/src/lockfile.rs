@@ -127,122 +127,189 @@ pub(crate) fn resolved_sources_match(expected: &str, actual: &str) -> bool {
 }
 
 pub fn parse_lockfile(text: &str) -> Result<Lockfile, LockfileError> {
+    match parse_lockfile_evidence(text, false)? {
+        InventoryLockfile::Strict(lockfile) => Ok(lockfile),
+        InventoryLockfile::Observation(_) => unreachable!("strict parsing requires exact specs"),
+    }
+}
+
+pub enum InventoryLockfile {
+    Strict(Lockfile),
+    Observation(InventoryLockSnapshot),
+}
+
+pub struct InventoryLockSnapshot {
+    packages: Vec<RawLockedPackage>,
+    edges: Vec<Vec<usize>>,
+}
+
+impl InventoryLockSnapshot {
+    pub(crate) fn package_indices(&self) -> BTreeMap<PackageIdentity<'_>, usize> {
+        self.packages
+            .iter()
+            .enumerate()
+            .map(|(index, package)| (package.identity(), index))
+            .collect()
+    }
+
+    pub(crate) fn has_edge(&self, parent: usize, dependency: usize) -> bool {
+        self.edges[parent].contains(&dependency)
+    }
+}
+
+pub fn parse_inventory_lockfile(text: &str) -> Result<InventoryLockfile, LockfileError> {
+    parse_lockfile_evidence(text, true)
+}
+
+fn parse_lockfile_evidence(
+    text: &str,
+    allow_observation: bool,
+) -> Result<InventoryLockfile, LockfileError> {
     let raw: RawLockfile = toml::from_str(text).map_err(LockfileError::Parse)?;
     if raw.root.is_some() || raw.metadata.keys().any(|key| key.starts_with("checksum ")) {
         return Err(LockfileError::UnsupportedLegacyFormat);
     }
-    if raw.version.is_some_and(|version| !matches!(version, 3 | 4)) {
-        return Err(LockfileError::UnsupportedVersion {
-            version: raw.version.expect("checked as some"),
-        });
+    if let Some(version) = raw.version
+        && !matches!(version, 3 | 4)
+    {
+        return Err(LockfileError::UnsupportedVersion { version });
     }
-    let mut packages = Vec::with_capacity(raw.package.len());
-    let mut dependency_references = Vec::with_capacity(raw.package.len());
 
-    for package in raw.package {
-        let exact_spec =
-            ExactCrateSpec::from_parts(&package.name, &package.version).map_err(|source| {
-                LockfileError::InvalidPackageSpec {
+    let mut specs = Vec::with_capacity(raw.package.len());
+    let mut checksums = Vec::with_capacity(raw.package.len());
+    for package in &raw.package {
+        let spec = match ExactCrateSpec::from_parts(&package.name, &package.version) {
+            Ok(spec) => Some(spec),
+            Err(ExactCrateSpecError::InvalidCrateName(_))
+                if allow_observation && !package.name.is_ascii() =>
+            {
+                None
+            }
+            Err(source) => {
+                return Err(LockfileError::InvalidPackageSpec {
                     name: package.name.clone(),
                     version: package.version.clone(),
                     source,
-                }
-            })?;
-
-        let checksum = package
-            .checksum
-            .map(|checksum| {
-                Sha256Digest::try_from(checksum.as_str()).map_err(|_| {
-                    LockfileError::InvalidChecksum {
-                        name: package.name.clone(),
-                        version: package.version.clone(),
-                        checksum,
-                    }
-                })
-            })
-            .transpose()?;
-
-        dependency_references.push(package.dependencies);
-        packages.push(LockedPackage {
-            name: package.name,
-            version: package.version,
-            source: package.source,
-            checksum,
-            exact_spec,
-            dependencies: Vec::new(),
-        });
+                });
+            }
+        };
+        specs.push(spec);
+        checksums.push(package.checksum()?);
     }
 
-    let packages_by_name =
-        packages
-            .iter()
-            .fold(BTreeMap::<&str, Vec<_>>::new(), |mut by_name, package| {
-                by_name
-                    .entry(package.name.as_str())
-                    .or_default()
-                    .push(package);
-                by_name
-            });
-    let resolved_dependencies = dependency_references
-        .into_iter()
-        .enumerate()
-        .map(|(parent_index, references)| {
-            references
-                .into_iter()
+    let mut packages_by_name = BTreeMap::<&str, Vec<usize>>::new();
+    for (index, package) in raw.package.iter().enumerate() {
+        packages_by_name
+            .entry(&package.name)
+            .or_default()
+            .push(index);
+    }
+    let edges = raw
+        .package
+        .iter()
+        .zip(&specs)
+        .map(|(parent, spec)| {
+            parent
+                .dependencies
+                .iter()
                 .map(|reference| {
-                    resolve_locked_dependency(
-                        &packages_by_name,
-                        &packages[parent_index],
-                        &reference,
-                    )
+                    resolve_locked_dependency(&raw.package, &packages_by_name, reference)
+                        .map_err(|error| error.with_parent(spec.as_ref(), reference))
                 })
                 .collect::<Result<Vec<_>, _>>()
         })
         .collect::<Result<Vec<_>, _>>()?;
-    for (package, dependencies) in packages.iter_mut().zip(resolved_dependencies) {
-        package.dependencies = dependencies;
-    }
 
-    Ok(Lockfile { packages })
+    let Some(specs) = specs.into_iter().collect::<Option<Vec<_>>>() else {
+        let snapshot = InventoryLockSnapshot {
+            packages: raw.package,
+            edges,
+        };
+        if snapshot.package_indices().len() != snapshot.packages.len() {
+            return Err(LockfileError::InvalidObservationLock(
+                "duplicate package identity",
+            ));
+        }
+        if snapshot.packages.iter().any(|package| {
+            package.replace.is_some() || semver::Version::parse(&package.version).is_err()
+        }) {
+            return Err(LockfileError::InvalidObservationLock(
+                "invalid version or unsupported replacement",
+            ));
+        }
+        return Ok(InventoryLockfile::Observation(snapshot));
+    };
+
+    let packages = raw
+        .package
+        .iter()
+        .zip(&specs)
+        .zip(checksums)
+        .zip(edges)
+        .map(
+            |(((package, spec), checksum), dependencies)| LockedPackage {
+                name: package.name.clone(),
+                version: package.version.clone(),
+                source: package.source.clone(),
+                checksum,
+                exact_spec: spec.clone(),
+                dependencies: dependencies
+                    .into_iter()
+                    .map(|index| LockedDependency {
+                        spec: specs[index].clone(),
+                        source: raw.package[index].source.clone(),
+                    })
+                    .collect(),
+            },
+        )
+        .collect();
+    Ok(InventoryLockfile::Strict(Lockfile { packages }))
 }
 
 fn resolve_locked_dependency(
-    packages_by_name: &BTreeMap<&str, Vec<&LockedPackage>>,
-    parent: &LockedPackage,
+    packages: &[RawLockedPackage],
+    packages_by_name: &BTreeMap<&str, Vec<usize>>,
     reference: &str,
-) -> Result<LockedDependency, LockfileError> {
-    let selector = LockedDependencySelector::parse(reference).ok_or_else(|| {
-        LockfileError::InvalidDependencyReference {
-            parent: parent.exact_spec().clone(),
-            reference: reference.to_owned(),
-        }
-    })?;
-    let matches = packages_by_name
+) -> Result<usize, DependencyReferenceError> {
+    let selector =
+        LockedDependencySelector::parse(reference).ok_or(DependencyReferenceError::Invalid)?;
+    let mut matches = packages_by_name
         .get(selector.name)
         .into_iter()
         .flatten()
-        .filter(|package| selector.matches(package))
-        .collect::<Vec<_>>();
-    let package = match matches.as_slice() {
-        [package] => *package,
-        [] => {
-            return Err(LockfileError::UnknownDependencyReference {
-                parent: parent.exact_spec().clone(),
-                reference: reference.to_owned(),
-            });
-        }
-        _ => {
-            return Err(LockfileError::AmbiguousDependencyReference {
-                parent: parent.exact_spec().clone(),
-                reference: reference.to_owned(),
-            });
-        }
-    };
+        .copied()
+        .filter(|&index| selector.matches(&packages[index]));
+    let index = matches.next().ok_or(DependencyReferenceError::Unknown)?;
+    if matches.next().is_some() {
+        return Err(DependencyReferenceError::Ambiguous);
+    }
 
-    Ok(LockedDependency {
-        spec: package.exact_spec().clone(),
-        source: package.source.clone(),
-    })
+    Ok(index)
+}
+
+enum DependencyReferenceError {
+    Invalid,
+    Unknown,
+    Ambiguous,
+}
+
+impl DependencyReferenceError {
+    fn with_parent(self, parent: Option<&ExactCrateSpec>, reference: &str) -> LockfileError {
+        let Some(parent) = parent else {
+            return LockfileError::InvalidObservationLock(match self {
+                Self::Invalid => "invalid dependency reference",
+                Self::Unknown => "dependency reference matches no package",
+                Self::Ambiguous => "ambiguous dependency reference",
+            });
+        };
+        let parent = parent.clone();
+        let reference = reference.to_owned();
+        match self {
+            Self::Invalid => LockfileError::InvalidDependencyReference { parent, reference },
+            Self::Unknown => LockfileError::UnknownDependencyReference { parent, reference },
+            Self::Ambiguous => LockfileError::AmbiguousDependencyReference { parent, reference },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -283,7 +350,7 @@ impl<'a> LockedDependencySelector<'a> {
         })
     }
 
-    fn matches(self, package: &LockedPackage) -> bool {
+    fn matches(self, package: &RawLockedPackage) -> bool {
         package.name == self.name
             && self
                 .version
@@ -385,14 +452,14 @@ impl<'a> LockedChecksumChange<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct PackageIdentity<'a> {
+pub(crate) struct PackageIdentity<'a> {
     name: &'a str,
     version: &'a str,
     source: Option<&'a str>,
 }
 
 impl<'a> PackageIdentity<'a> {
-    fn new(name: &'a str, version: &'a str, source: Option<&'a str>) -> Self {
+    pub(crate) fn new(name: &'a str, version: &'a str, source: Option<&'a str>) -> Self {
         Self {
             name,
             version,
@@ -441,6 +508,8 @@ pub enum LockfileError {
         parent: ExactCrateSpec,
         reference: String,
     },
+    #[error("unable to use Cargo.lock for inventory observations: {0}")]
+    InvalidObservationLock(&'static str),
     #[error("Cargo.lock version {version} is unsupported")]
     UnsupportedVersion { version: u64 },
     #[error("legacy Cargo.lock V1 format is unsupported")]
@@ -463,8 +532,28 @@ struct RawLockedPackage {
     version: String,
     source: Option<String>,
     checksum: Option<String>,
+    replace: Option<toml::Value>,
     #[serde(default)]
     dependencies: Vec<String>,
+}
+
+impl RawLockedPackage {
+    fn identity(&self) -> PackageIdentity<'_> {
+        PackageIdentity::new(&self.name, &self.version, self.source.as_deref())
+    }
+
+    fn checksum(&self) -> Result<Option<Sha256Digest>, LockfileError> {
+        self.checksum
+            .as_deref()
+            .map(|checksum| {
+                Sha256Digest::try_from(checksum).map_err(|_| LockfileError::InvalidChecksum {
+                    name: self.name.clone(),
+                    version: self.version.clone(),
+                    checksum: checksum.to_owned(),
+                })
+            })
+            .transpose()
+    }
 }
 
 #[cfg(test)]
@@ -472,6 +561,28 @@ mod tests {
     use crate::{
         CRATES_IO_SOURCE, ExactCrateSpec, Sha256Digest, added_crates_io_specs, parse_lockfile,
     };
+
+    #[test]
+    fn non_ascii_package_identity_is_only_available_as_observation_evidence() {
+        let source = r#"
+version = 4
+[[package]]
+name = "root"
+version = "0.1.0"
+dependencies = ["café"]
+[[package]]
+name = "café"
+version = "0.1.0"
+"#;
+        assert!(matches!(
+            parse_lockfile(source),
+            Err(super::LockfileError::InvalidPackageSpec { .. })
+        ));
+        assert!(matches!(
+            super::parse_inventory_lockfile(source),
+            Ok(super::InventoryLockfile::Observation(_))
+        ));
+    }
 
     #[test]
     fn parses_lockfile_packages() {

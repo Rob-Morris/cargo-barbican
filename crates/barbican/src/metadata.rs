@@ -4,7 +4,10 @@ use std::path::Path;
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::lockfile::{LockedPackageLookup, resolved_sources_match};
+use crate::lockfile::{
+    InventoryLockSnapshot, LockedPackageLookup, PackageIdentity, resolved_sources_match,
+};
+use crate::spec::is_native_sys_name;
 use crate::{
     ExactCrateSpec, ExecutionSurfaceKind, LockedDependency, Lockfile,
     is_native_sys_execution_surface,
@@ -14,11 +17,16 @@ use crate::{
 pub struct CargoMetadata {
     packages: Vec<MetadataPackage>,
     workspace_members: Vec<String>,
+    workspace_root: Option<String>,
     workspace_default_members: Option<Vec<String>>,
     resolve: Option<MetadataResolve>,
 }
 
 impl CargoMetadata {
+    pub fn workspace_root(&self) -> Option<&Path> {
+        self.workspace_root.as_deref().map(Path::new)
+    }
+
     fn workspace_member_ids(&self) -> HashSet<&str> {
         self.workspace_members.iter().map(String::as_str).collect()
     }
@@ -67,6 +75,7 @@ pub fn parse_cargo_metadata(text: &str) -> Result<CargoMetadata, CargoMetadataEr
             })
             .collect(),
         workspace_members: raw.workspace_members,
+        workspace_root: raw.workspace_root,
         workspace_default_members: raw.workspace_default_members,
         resolve: raw.resolve.map(|resolve| MetadataResolve {
             nodes: resolve
@@ -664,6 +673,74 @@ fn metadata_dependency_path(
     Ok(MetadataDependencyPath { packages })
 }
 
+pub(crate) fn check_inventory_snapshot(
+    metadata: &CargoMetadata,
+    snapshot: &InventoryLockSnapshot,
+) -> Result<(), CargoMetadataError> {
+    let inconsistent = || CargoMetadataError::InventorySnapshotMismatch;
+    let members = metadata.workspace_member_ids();
+    if members.is_empty() || members.len() != metadata.workspace_members.len() {
+        return Err(inconsistent());
+    }
+
+    let locked = snapshot.package_indices();
+    let mut packages = BTreeMap::new();
+    let mut matched = BTreeSet::new();
+    for package in &metadata.packages {
+        let key = PackageIdentity::new(&package.name, &package.version, package.source.as_deref());
+        let index = *locked.get(&key).ok_or_else(inconsistent)?;
+        if package.id.is_empty()
+            || package.targets.is_empty()
+            || package.targets.iter().any(|target| target.kind.is_empty())
+            || (members.contains(package.id.as_str()) && package.source.is_some())
+            || !matched.insert(index)
+            || packages.insert(package.id.as_str(), index).is_some()
+        {
+            return Err(inconsistent());
+        }
+    }
+    let mut pending = members
+        .iter()
+        .map(|id| packages.get(id).copied().ok_or_else(inconsistent))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let graph = metadata
+        .resolve
+        .as_ref()
+        .ok_or(CargoMetadataError::MissingResolveGraph)?;
+    let mut dependencies = BTreeMap::new();
+    for node in &graph.nodes {
+        let parent = *packages.get(node.id.as_str()).ok_or_else(inconsistent)?;
+        let targets = node
+            .deps
+            .iter()
+            .map(|dependency| {
+                let target = *packages
+                    .get(dependency.pkg.as_str())
+                    .ok_or_else(inconsistent)?;
+                snapshot
+                    .has_edge(parent, target)
+                    .then_some(target)
+                    .ok_or_else(inconsistent)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if dependencies.insert(parent, targets).is_some() {
+            return Err(inconsistent());
+        }
+    }
+
+    let mut reachable = BTreeSet::new();
+    while let Some(package) = pending.pop() {
+        if reachable.insert(package) {
+            pending.extend(dependencies.get(&package).ok_or_else(inconsistent)?);
+        }
+    }
+    if reachable.len() != packages.len() {
+        return Err(inconsistent());
+    }
+    Ok(())
+}
+
 pub(crate) fn metadata_packages(
     metadata: &CargoMetadata,
 ) -> impl Iterator<Item = MetadataPackageInfo<'_>> {
@@ -673,6 +750,7 @@ pub(crate) fn metadata_packages(
         .packages
         .iter()
         .map(move |package| MetadataPackageInfo {
+            id: &package.id,
             source: package.source.as_deref(),
             name: package.name.as_str(),
             version: package.version.as_str(),
@@ -715,6 +793,8 @@ pub enum CargoMetadataError {
     Parse(#[source] serde_json::Error),
     #[error("cargo metadata did not include a resolve graph")]
     MissingResolveGraph,
+    #[error("frozen Cargo metadata does not match the selected Cargo.lock graph")]
+    InventorySnapshotMismatch,
     #[error("{crate_name}: crate not found in cargo metadata")]
     CrateNotFound { crate_name: String },
     #[error(
@@ -804,7 +884,7 @@ impl MetadataPackageSurfaces {
         self.has_native_links |= other.has_native_links;
     }
 
-    pub(crate) fn surface_kinds(&self, spec: &ExactCrateSpec) -> Vec<ExecutionSurfaceKind> {
+    pub(crate) fn surface_kinds(&self, name: &str) -> Vec<ExecutionSurfaceKind> {
         let mut kinds = Vec::new();
         if self.has_build_rs {
             kinds.push(ExecutionSurfaceKind::BuildRs);
@@ -812,7 +892,7 @@ impl MetadataPackageSurfaces {
         if self.is_proc_macro {
             kinds.push(ExecutionSurfaceKind::ProcMacro);
         }
-        if is_native_sys_execution_surface(spec.is_native_sys(), self.has_native_links) {
+        if is_native_sys_execution_surface(is_native_sys_name(name), self.has_native_links) {
             kinds.push(ExecutionSurfaceKind::NativeSys);
         }
 
@@ -829,6 +909,7 @@ impl MetadataPackageSurfaces {
 }
 
 pub(crate) struct MetadataPackageInfo<'a> {
+    pub(crate) id: &'a str,
     pub(crate) source: Option<&'a str>,
     pub(crate) name: &'a str,
     pub(crate) version: &'a str,
@@ -886,6 +967,7 @@ struct RawCargoMetadata {
     packages: Vec<RawMetadataPackage>,
     #[serde(default)]
     workspace_members: Vec<String>,
+    workspace_root: Option<String>,
     workspace_default_members: Option<Vec<String>>,
     resolve: Option<RawMetadataResolve>,
 }
