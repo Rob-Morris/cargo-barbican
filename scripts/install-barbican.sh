@@ -1,5 +1,5 @@
 #!/bin/sh
-# Static single-writer publication; this is not a sandbox for verified programs.
+# Verified publication into operator-owned version roots.
 set -eu
 umask 077
 export LC_ALL=C GH_HOST=github.com GH_PROMPT_DISABLED=1 GH_PAGER=cat
@@ -7,6 +7,9 @@ export LC_ALL=C GH_HOST=github.com GH_PROMPT_DISABLED=1 GH_PAGER=cat
 usage() {
   cat <<'USAGE'
 Usage: install-barbican.sh --version N.N.N --install-dir DIR
+       install-barbican.sh --read-pin FILE
+       install-barbican.sh --bin-dir PIN-FILE INSTALL-ROOT
+       install-barbican.sh --check-installed --version N.N.N --install-dir DIR
 
 Install an exact verified GitHub.com Barbican release into DIR/bin, retaining
 DIR/LICENSES.txt. DIR is an owned version root, not a shared bin directory.
@@ -24,24 +27,58 @@ USAGE
 }
 fail() { printf >&2 'install-barbican: %s\n' "$*"; exit 1; }
 invalid() { printf >&2 'install-barbican: %s\n' "$*"; exit 2; }
-version= destination=
+valid_version() {
+  case "$1" in *[!0-9.]*) return 1 ;; esac
+  [ "${#1}" -le 64 ] &&
+    printf '%s\n' "$1" | LC_ALL=C grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+}
+read_pin() {
+  [ -f "$1" ] && [ ! -L "$1" ] || invalid 'pin must be a regular non-symlink file'
+  case "$(uname -s)" in
+    Darwin) nlink=$(stat -f '%l' "$1") ;;
+    Linux) nlink=$(stat -c '%h' "$1") ;;
+    *) invalid 'unsupported host for pinned Barbican setup' ;;
+  esac
+  [ "$nlink" = 1 ] || invalid 'pin must be a single-link file'
+  [ "$(wc -c < "$1")" -le 65 ] || invalid 'pin is too large'
+  pin=$(cat "$1") || invalid 'cannot read pin'
+  valid_version "$pin" && printf '%s\n' "$pin" | cmp -s - "$1" ||
+    invalid 'pin must contain one canonical N.N.N version and a newline'
+  printf '%s\n' "$pin"
+}
+activation_repo=
+case "${1:-}" in
+  --read-pin)
+    [ "$#" -eq 2 ] || invalid 'supply one pin file'
+    read_pin "$2"
+    exit 0
+    ;;
+  --bin-dir)
+    [ "$#" -eq 3 ] || invalid 'supply a pin file and an absolute install root'
+    case "$3" in /*) ;; *) invalid 'install root must be absolute' ;; esac
+    activation_repo=$(pwd -P) || invalid 'cannot identify the current repository directory'
+    selected=$(read_pin "$2") || exit "$?"
+    set -- --check-installed --version "$selected" --install-dir "$3/$selected"
+    ;;
+esac
+version= destination= mode=install
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version) [ "$#" -ge 2 ] && [ -z "$version" ] || invalid 'supply --version once'; version=$2; shift 2 ;;
     --install-dir) [ "$#" -ge 2 ] && [ -z "$destination" ] || invalid 'supply --install-dir once'; destination=$2; shift 2 ;;
+    --check-installed) [ "$mode" = install ] || invalid 'duplicate --check-installed'; mode=check; shift ;;
     --help|-h) usage; exit 0 ;;
     *) invalid "unknown argument: $1 (see --help)" ;;
   esac
 done
 [ -n "$version" ] && [ -n "$destination" ] || invalid 'both --version and --install-dir are required'
-case "$version" in *[!0-9.]*) invalid 'version must be canonical N.N.N' ;; esac
-printf '%s\n' "$version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' || invalid 'version must be canonical N.N.N'
+valid_version "$version" || invalid 'version must be canonical N.N.N (at most 64 bytes)'
 case "$destination" in *'
 '*) invalid 'installation path contains a control character' ;; esac
 if printf '%s' "$destination" | grep -q '[[:cntrl:]]'; then
   invalid 'installation path contains a control character'
 fi
-for utility in gh uname od tr awk grep sed cut wc cmp cp chmod mkdir mktemp mv rm stat id env ls; do
+for utility in uname od tr awk grep sed cut wc cmp cp chmod mkdir mktemp mv rm rmdir stat id env ls; do
   command -v "$utility" >/dev/null 2>&1 || invalid "missing prerequisite: $utility"
 done
 if command -v sha256sum >/dev/null 2>&1; then
@@ -60,6 +97,8 @@ case "$os/$arch" in
     printf '%s\n' "$os_version" | awk -F. '$1 ~ /^[0-9]+$/ && $1 >= 15 {ok=1} END {exit !ok}' || invalid 'macOS 15+ required'
     target=aarch64-apple-darwin
     metadata() { stat -f '%u %Lp' "$1"; }
+    ancestor_metadata() { stat -f '%u %p' "$1"; }
+    link_count() { stat -f '%l' "$1"; }
     ;;
   Linux/x86_64)
     command -v getconf >/dev/null 2>&1 || invalid 'missing getconf'
@@ -67,6 +106,8 @@ case "$os/$arch" in
     printf '%s\n' "$libc" | awk '$1 == "glibc" {split($2,v,"."); if (v[1] > 2 || (v[1] == 2 && v[2] >= 35)) ok=1} END {exit !ok}' || invalid 'GNU glibc 2.35+ required'
     target=x86_64-unknown-linux-gnu
     metadata() { stat -c '%u %a' "$1"; }
+    ancestor_metadata() { metadata "$1"; }
+    link_count() { stat -c '%h' "$1"; }
     ;;
   *) invalid "unsupported host $os/$arch; see --help" ;;
 esac
@@ -85,6 +126,71 @@ set -- $(metadata "$parent")
 case "$2" in *[2367][0-7]|*[0-7][2367]) invalid 'installation parent must not be group/other writable' ;; esac
 [ ! -L "$destination" ] || invalid 'destination is a symlink; choose a fresh owned version root'
 [ ! -e "$destination" ] || [ -d "$destination" ] || invalid 'destination is not a directory'
+check_protected_ancestry() {
+  ancestor=$1
+  child_owner=
+  child_mode=
+  while :; do
+    entry=$(ancestor_metadata "$ancestor") || invalid 'cannot inspect an installation ancestor'
+    entry_owner="${entry% *}"
+    entry_mode="${entry##* }"
+    [ "$entry_owner" = "$uid" ] || [ "$entry_owner" = 0 ] ||
+      invalid 'installation ancestor is owned by another user'
+    if [ "$((0$entry_mode & 022))" -ne 0 ]; then
+      [ "$entry_owner" = 0 ] && [ "$((0$entry_mode & 01000))" -ne 0 ] &&
+        [ "$child_owner" = "$uid" ] && [ "$((0$child_mode & 022))" -eq 0 ] ||
+        invalid 'installation ancestor is writable by other users'
+    fi
+    [ "$ancestor" != / ] || break
+    child_owner=$entry_owner
+    child_mode=$entry_mode
+    ancestor="${ancestor%/*}"
+    ancestor="${ancestor:-/}"
+  done
+}
+check_protected_ancestry "$parent"
+if [ -n "$activation_repo" ]; then
+  case "$parent/" in "$activation_repo/"*) invalid 'install root must be outside the repository' ;; esac
+  case "$activation_repo/" in "$parent/"*) invalid 'install root must be separate from the repository' ;; esac
+fi
+verify_installed_layout() {
+  [ ! -L "$destination" ] || fail 'verified installation is a symlink'
+  for entry in '' /bin /bin/cargo-barbican /LICENSES.txt /installation; do
+    path="$destination$entry"
+    [ ! -L "$path" ] || fail 'verified installation contains a symlink'
+    case "$entry" in
+      ''|/bin) [ -d "$path" ] || fail 'missing verified installation; install the exact pinned release'; mode_bits=700 ;;
+      /bin/cargo-barbican) [ -f "$path" ] || fail 'missing installed executable'; mode_bits=500 ;;
+      *) [ -f "$path" ] || fail 'missing installation evidence or notices; use a fresh verified install root'; mode_bits=400 ;;
+    esac
+    if [ -f "$path" ]; then
+      [ "$(link_count "$path")" = 1 ] || fail 'verified installation contains a multiply linked file'
+    fi
+    [ "$(metadata "$path")" = "$uid $mode_bits" ] || fail 'verified installation ownership/permissions conflict'
+  done
+  [ "$(ls -A "$destination" | wc -l | tr -d ' ')" = 3 ] &&
+    [ "$(ls -A "$destination/bin" | wc -l | tr -d ' ')" = 1 ] ||
+    fail 'verified installation contains unknown entries'
+}
+if [ "$mode" = check ]; then
+  case "$destination" in *:*) invalid 'installation directory cannot be one PATH entry' ;; esac
+  verify_installed_layout
+  [ "$(wc -c < "$destination/installation")" -le 300 ] || fail 'installation evidence is too large'
+  IFS=' ' read -r format recorded_version recorded_target source recorded_bin recorded_notice extra < "$destination/installation" ||
+    fail 'cannot read installation evidence'
+  [ "$format" = barbican-install-v1 ] && [ "$recorded_version" = "$version" ] &&
+    [ "$recorded_target" = "$target" ] && [ -z "$extra" ] &&
+    printf '%s %s %s %s %s %s\n' "$format" "$recorded_version" "$recorded_target" "$source" "$recorded_bin" "$recorded_notice" |
+      cmp -s - "$destination/installation" &&
+    printf '%s\n' "$source" | grep -Eq '^[0-9a-f]{40}$' &&
+    [ "$(digest "$destination/bin/cargo-barbican")" = "$recorded_bin" ] &&
+    [ "$(digest "$destination/LICENSES.txt")" = "$recorded_notice" ] ||
+    fail 'installed bytes or release identity do not match the verification record'
+  printf '%s/bin\n' "$destination"
+  exit 0
+fi
+
+command -v gh >/dev/null 2>&1 || invalid 'missing prerequisite: gh'
 tag="v$version"
 repo=Rob-Morris/cargo-barbican
 uri="https://github.com/$repo"
@@ -119,9 +225,12 @@ gh auth token --hostname github.com >/dev/null 2>&1 || invalid 'configure truste
 
 stage=$(mktemp -d "$parent/.barbican-install.XXXXXXXX") || fail 'cannot create private sibling stage'
 published=false
+locked=false
+lock="$parent/.barbican-publish.$leaf"
 cleanup() {
   status=$?
   trap - 0
+  if [ "$locked" = true ]; then rmdir "$lock" || :; fi
   rm -rf "$stage"
   exit "$status"
 }
@@ -211,27 +320,20 @@ cp "$stage/download/$notice" "$stage/ready/LICENSES.txt"
 [ "$(digest "$stage/ready/bin/cargo-barbican")" = "$asset_sha" ] && \
   [ "$(digest "$stage/ready/LICENSES.txt")" = "$notice_sha" ] || fail 'staged copied bytes differ'
 chmod 500 "$stage/ready/bin/cargo-barbican"
-chmod 400 "$stage/ready/LICENSES.txt"
+printf 'barbican-install-v1 %s %s %s %s %s\n' "$version" "$target" "$source" "$asset_sha" "$notice_sha" > "$stage/ready/installation"
+chmod 400 "$stage/ready/LICENSES.txt" "$stage/ready/installation"
 observed=$(cd "$stage/scratch" && env -i PATH=/usr/bin:/bin HOME="$stage/scratch" TMPDIR="$stage/scratch" \
   "$stage/ready/bin/cargo-barbican" --version) || fail 'verified binary cannot run on this host (including loader/libgcc requirements); nothing activated'
 [ "$observed" = "cargo-barbican $version" ] || fail 'verified binary version does not match requested release'
 
+mkdir "$lock" || fail "publication lock unavailable at $lock; if interrupted, confirm no installer is active before removing the empty lock directory"
+locked=true
 if [ -e "$destination" ] || [ -L "$destination" ]; then
   [ -d "$destination" ] && [ ! -L "$destination" ] || fail 'destination changed; refusing replacement'
-  for entry in '' /bin /bin/cargo-barbican /LICENSES.txt; do
-    path="$destination$entry"
-    [ ! -L "$path" ] || fail 'existing installation contains a symlink'
-    case "$entry" in
-      ''|/bin) [ -d "$path" ] || fail 'existing installation is incomplete'; mode=700 ;;
-      /bin/cargo-barbican) [ -f "$path" ] || fail 'existing executable is not regular'; mode=500 ;;
-      *) [ -f "$path" ] || fail 'existing notices are not regular'; mode=400 ;;
-    esac
-    [ "$(metadata "$path")" = "$uid $mode" ] || fail 'existing installation ownership/permissions conflict'
-  done
-  [ "$(ls -A "$destination" | wc -l | tr -d ' ')" = 2 ] && \
-    [ "$(ls -A "$destination/bin" | wc -l | tr -d ' ')" = 1 ] || fail 'existing installation contains unknown entries'
+  verify_installed_layout
   cmp -s "$stage/ready/bin/cargo-barbican" "$destination/bin/cargo-barbican" && \
-    cmp -s "$stage/ready/LICENSES.txt" "$destination/LICENSES.txt" || fail 'existing installation conflicts; choose a fresh version root'
+    cmp -s "$stage/ready/LICENSES.txt" "$destination/LICENSES.txt" &&
+    cmp -s "$stage/ready/installation" "$destination/installation" || fail 'existing installation conflicts; choose a fresh version root'
 else
   mv "$stage/ready" "$destination" || fail 'could not publish complete installation'
   published=true

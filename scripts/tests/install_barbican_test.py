@@ -9,6 +9,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -136,6 +137,97 @@ sys.exit(subprocess.run([os.environ['TEST_JQ'], '-r', query, str(root/name)]).re
         self.assertEqual(result.returncode, status, result.stdout + result.stderr)
         self.assertFalse(self.destination.exists())
         self.assertFalse(self.marker.exists(), 'candidate executed before completed checks')
+
+    def test_scoped_path_rechecks_pin_and_installed_bytes_without_executing(self):
+        repo = self.state / 'repo'
+        repo.mkdir(mode=0o700)
+        install_root = self.state / 'versions'
+        install_root.mkdir(mode=0o700)
+        self.destination = install_root / '9.8.7'
+        installed = self.run_installer()
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        pin = repo / 'barbican-version'
+        pin.write_text('9.8.7\n')
+
+        def selected():
+            return subprocess.run(
+                ['sh', str(INSTALLER), '--bin-dir', str(pin), str(install_root)],
+                cwd=repo, env=dict(os.environ, PATH='/usr/bin:/bin'),
+                text=True, capture_output=True,
+            )
+
+        evidence_calls = (self.state / 'calls').read_bytes()
+        probe_calls = self.marker.read_bytes()
+        good = selected()
+        self.assertEqual(good.returncode, 0, good.stderr)
+        self.assertEqual(good.stdout.strip(), str(self.destination / 'bin'))
+        self.assertEqual((self.state / 'calls').read_bytes(), evidence_calls)
+        self.assertEqual(self.marker.read_bytes(), probe_calls)
+
+        pin.write_text('9.8.8\n')
+        self.assertNotEqual(selected().returncode, 0)
+        pin.write_text('9.8.7\n\n')
+        self.assertNotEqual(selected().returncode, 0)
+        pin.write_text('9.8.7\n')
+        artifact = self.destination / 'bin/cargo-barbican'
+        artifact.chmod(0o700)
+        with artifact.open('ab') as handle:
+            handle.write(b'inert changed bytes')
+        artifact.chmod(0o500)
+        rejected = selected()
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn('installed bytes', rejected.stderr)
+        self.assertEqual(self.marker.read_bytes(), probe_calls)
+
+    @unittest.skipUnless(os.environ.get('BARBICAN_TEST_UPGRADE_BINARY'),
+                         'run with a built Barbican executable')
+    def test_cli_upgrade_commits_pin_and_next_runner_uses_plain_name(self):
+        repo = self.state / 'consumer'
+        repo.mkdir()
+        (repo / 'Cargo.toml').write_text('[workspace]\n')
+        pin = repo / 'barbican-version'
+        pin.write_text('9.8.6\n')
+        install_root = self.state / 'versions'
+        install_root.mkdir(mode=0o755)
+        self.destination = install_root / '9.8.7'
+        fixture_gh = self.state / 'gh-bin'
+        fixture_gh.mkdir()
+        # Keep fixture inputs in the test delegate itself. Production upgrade
+        # deliberately does not pass arbitrary environment to the verifier.
+        delegate = fixture_gh / 'gh'
+        script = (self.fakebin / 'gh').read_text()
+        script = script.replace('#!/usr/bin/env python3', f'#!{sys.executable}')
+        script = script.replace('args = sys.argv[1:]', (
+            f'os.environ["TEST_STATE"] = {str(self.state)!r}\n'
+            f'os.environ["TEST_JQ"] = {shutil.which("jq")!r}\n'
+            'args = sys.argv[1:]'
+        ))
+        delegate.write_text(script)
+        delegate.chmod(0o700)
+        environment = dict(os.environ, PATH=f'{fixture_gh}:/usr/bin:/bin',
+                           BARBICAN_INSTALL_ROOT=str(install_root), GH_TOKEN='inert-fixture-token')
+        environment.pop('GH_CONFIG_DIR', None)
+        upgrade = subprocess.run(
+            [os.environ['BARBICAN_TEST_UPGRADE_BINARY'], 'self', 'upgrade', '9.8.7'],
+            cwd=repo, env=environment, text=True, capture_output=True,
+        )
+        self.assertEqual(upgrade.returncode, 0, upgrade.stderr)
+        self.assertEqual(pin.read_text(), '9.8.7\n')
+        self.assertEqual(self.marker.read_text(), 'clean\n')
+
+        fallback = fixture_gh / 'cargo-barbican'
+        fallback.write_text('#!/bin/sh\nexit 99\n')
+        fallback.chmod(0o700)
+        run = subprocess.run([
+            '/bin/sh', '-ec',
+            'bin=$(PATH=/usr/bin:/bin /bin/sh "$1" --bin-dir barbican-version "$2")\n'
+            'PATH="$bin:$PATH"; export PATH\n'
+            'test "$(command -v cargo-barbican)" = "$bin/cargo-barbican"\n'
+            'cargo-barbican --version',
+            'fixture-check', str(INSTALLER), str(install_root),
+        ], cwd=repo, env={'PATH': f'{fixture_gh}:/usr/bin:/bin'}, text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.strip(), 'cargo-barbican 9.8.7')
 
     def test_complete_install_and_fresh_idempotency(self):
         for _ in range(2):
