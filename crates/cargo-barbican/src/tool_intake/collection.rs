@@ -1349,7 +1349,7 @@ fn materialise_registry_lock(
             &checksum_bytes,
             &ctx.budget,
         )?;
-        source::validate_dependency_manifests(&directory, &ctx.budget)?;
+        source::validate_registry_manifests(&directory, &ctx.budget)?;
         materialised.insert(
             key,
             RegistryMaterial {
@@ -1720,9 +1720,10 @@ mod tests {
         let mut reports = BTreeMap::new();
         let mut expected = BTreeMap::new();
         let mut lock = "version = 4\n".to_owned();
+        let root_manifest = "[package]\nname='owned-root'\nversion='1.0.0'\nedition='2021'\nreadme='../README.md'\n[dependencies]\nowned-dependency={ version='=1.0.0', path='..' }\n";
         for name in ["owned-root", "owned-dependency"] {
             let manifest = if name == "owned-root" {
-                "[package]\nname='owned-root'\nversion='1.0.0'\nedition='2021'\n[dependencies]\nowned-dependency='=1.0.0'\n"
+                root_manifest
             } else {
                 "[package]\nname='owned-dependency'\nversion='1.0.0'\nedition='2021'\nbuild='build.rs'\n"
             };
@@ -1792,6 +1793,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(materialised.len(), 2);
+        assert_eq!(
+            fs::read_to_string(
+                materialised["owned-root@1.0.0"]
+                    .directory
+                    .join("Cargo.toml")
+            )
+            .unwrap(),
+            root_manifest
+        );
         assert!(fresh_reports.is_empty() && fresh_facts.is_empty());
         let mut actual = BTreeMap::new();
         for (package, inspection) in &expected {

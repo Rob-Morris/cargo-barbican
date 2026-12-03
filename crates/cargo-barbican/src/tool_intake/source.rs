@@ -86,7 +86,7 @@ pub(crate) fn validate_execution_inputs(
     Ok(())
 }
 
-fn confined_auxiliary_path(parent: &Path, root: &Path, value: &str) -> Result<PathBuf> {
+fn manifest_relative_path(value: &str) -> Result<&Path> {
     let path = Path::new(value);
     if value.is_empty()
         || value.len() > MAX_PATH_BYTES
@@ -95,8 +95,13 @@ fn confined_auxiliary_path(parent: &Path, root: &Path, value: &str) -> Result<Pa
         || path.components().count() > MAX_DEPTH
         || path.is_absolute()
     {
-        return Err(format!("unsafe manifest auxiliary path {value:?}"));
+        return Err(format!("unsafe relative manifest path {value:?}"));
     }
+    Ok(path)
+}
+
+fn confined_auxiliary_path(parent: &Path, root: &Path, value: &str) -> Result<PathBuf> {
+    let path = manifest_relative_path(value)?;
     let mut resolved = parent.to_owned();
     for component in path.components() {
         match component {
@@ -132,18 +137,38 @@ pub(crate) fn validate_manifests(
     root: &Path,
     budget: &Budget,
 ) -> Result<Vec<(PathBuf, serde_json::Value)>> {
-    validate_source_manifests(root, budget, true)
+    validate_source_manifests(root, budget, ManifestOrigin::CommandWorkspace)
 }
 pub(crate) fn validate_dependency_manifests(
     root: &Path,
     budget: &Budget,
 ) -> Result<Vec<(PathBuf, serde_json::Value)>> {
-    validate_source_manifests(root, budget, false)
+    validate_source_manifests(root, budget, ManifestOrigin::GitDependency)
 }
+
+pub(crate) fn validate_registry_manifests(root: &Path, budget: &Budget) -> Result<()> {
+    validate_source_manifests(root, budget, ManifestOrigin::VerifiedRegistry).map(|_| ())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ManifestOrigin {
+    CommandWorkspace,
+    GitDependency,
+    VerifiedRegistry,
+}
+
+#[derive(Clone, Copy)]
+enum ManifestPathRole {
+    Auxiliary,
+    RegistryPackageMetadata,
+    ConfinedDependency,
+    RegistryDependency,
+}
+
 fn validate_source_manifests(
     root: &Path,
     budget: &Budget,
-    command_workspace: bool,
+    origin: ManifestOrigin,
 ) -> Result<Vec<(PathBuf, serde_json::Value)>> {
     let files = inventory(root, "root", budget)?;
     let candidates: Vec<PathBuf> = files
@@ -155,7 +180,8 @@ fn validate_source_manifests(
         .map(|file| root.join(file.path.strip_prefix("root/").expect("inventory prefix")))
         .collect();
     let mut manifests = Vec::new();
-    let mut pending = BTreeSet::from([root.join("Cargo.toml")]);
+    let root_manifest = root.join("Cargo.toml");
+    let mut pending = BTreeSet::from([root_manifest.clone()]);
     let mut seen = BTreeSet::new();
     while let Some(manifest_path) = pending.pop_first() {
         if !seen.insert(manifest_path.clone()) {
@@ -166,7 +192,9 @@ fn validate_source_manifests(
             .ok_or("manifest parent unavailable")?;
         for ancestor in parent.ancestors().take_while(|path| path.starts_with(root)) {
             for name in [".cargo/config", ".cargo/config.toml"] {
-                if command_workspace && fs::symlink_metadata(ancestor.join(name)).is_ok() {
+                if origin == ManifestOrigin::CommandWorkspace
+                    && fs::symlink_metadata(ancestor.join(name)).is_ok()
+                {
                     return Err(
                         "effective candidate Cargo configuration is outside the qualified context"
                             .into(),
@@ -197,7 +225,7 @@ fn validate_source_manifests(
             parent: &Path,
             root: &Path,
             pending: &mut BTreeSet<PathBuf>,
-            dependency_source: bool,
+            role: ManifestPathRole,
         ) -> Result<()> {
             match value {
                 serde_json::Value::Object(map) => {
@@ -222,7 +250,14 @@ fn validate_source_manifests(
                     }
                     for name in ["build", "readme", "license-file"] {
                         if let Some(path) = map.get(name).and_then(|v| v.as_str()) {
-                            confined_auxiliary_path(parent, root, path)?;
+                            if name == "readme"
+                                && matches!(role, ManifestPathRole::RegistryPackageMetadata)
+                            {
+                                // Cargo retains this field as package metadata during install.
+                                manifest_relative_path(path)?;
+                            } else {
+                                confined_auxiliary_path(parent, root, path)?;
+                            }
                         }
                     }
                     if let Some(path) = map.get("workspace").and_then(|value| value.as_str()) {
@@ -235,79 +270,135 @@ fn validate_source_manifests(
                         pending.insert(resolved.join("Cargo.toml"));
                     }
                     if let Some(path) = map.get("path").and_then(|v| v.as_str()) {
-                        if dependency_source {
-                            let resolved =
+                        match role {
+                            ManifestPathRole::RegistryDependency => {
+                                // Qualified Cargo retains the source ID for dependencies in a
+                                // directory replacement and resolves the registry version.
+                                // Preserve the archive bytes without following the annotation.
+                                manifest_relative_path(path)?;
+                                if map
+                                    .get("version")
+                                    .and_then(|v| v.as_str())
+                                    .is_none_or(|version| version.trim().is_empty())
+                                    || ["git", "branch", "tag", "rev", "workspace", "base"]
+                                        .iter()
+                                        .any(|key| map.contains_key(*key))
+                                {
+                                    return Err("published registry dependency path requires a registry version without source overrides".into());
+                                }
+                            }
+                            ManifestPathRole::ConfinedDependency => {
+                                let resolved =
                                 fs::canonicalize(parent.join(path)).map_err(|error| {
                                     format!(
                                         "cannot resolve manifest dependency path {path:?}: {error}"
                                     )
                                 })?;
-                            if !resolved.starts_with(root) {
-                                return Err(
-                                    "manifest dependency path escapes immutable source".into()
-                                );
+                                if !resolved.starts_with(root) {
+                                    return Err(
+                                        "manifest dependency path escapes immutable source".into(),
+                                    );
+                                }
+                                if !resolved.join("Cargo.toml").is_file() {
+                                    return Err(format!(
+                                        "manifest dependency path has no Cargo.toml: {path:?}"
+                                    ));
+                                }
+                                pending.insert(resolved.join("Cargo.toml"));
                             }
-                            if !resolved.join("Cargo.toml").is_file() {
-                                return Err(format!(
-                                    "manifest dependency path has no Cargo.toml: {path:?}"
-                                ));
+                            ManifestPathRole::Auxiliary
+                            | ManifestPathRole::RegistryPackageMetadata => {
+                                // Published archives can omit tests, examples and auxiliary files.
+                                // Their absence remains part of the captured source inventory.
+                                confined_auxiliary_path(parent, root, path)?;
                             }
-                            pending.insert(resolved.join("Cargo.toml"));
-                        } else {
-                            // Published archives can omit tests, examples and auxiliary files.
-                            // Their absence remains part of the captured source inventory.
-                            confined_auxiliary_path(parent, root, path)?;
                         }
                     }
                 }
                 serde_json::Value::Array(values) => {
                     for child in values {
-                        check_paths(child, parent, root, pending, dependency_source)?;
+                        check_paths(child, parent, root, pending, role)?;
                     }
                 }
                 _ => {}
             }
             Ok(())
         }
-        check_paths(
-            &manifest,
-            manifest_path
-                .parent()
-                .ok_or("manifest parent unavailable")?,
-            root,
-            &mut pending,
-            false,
-        )?;
-        for package in [
-            manifest.get("package"),
-            manifest.pointer("/workspace/package"),
-        ]
-        .into_iter()
-        .flatten()
+        let auxiliary = ManifestPathRole::Auxiliary;
+        check_paths(&manifest, parent, root, &mut pending, auxiliary)?;
+        let (package_role, dependency_role) = if origin == ManifestOrigin::VerifiedRegistry
+            && manifest_path == root_manifest
+            && manifest.get("workspace").is_none()
+            && manifest.pointer("/package/workspace").is_none()
         {
-            check_paths(package, parent, root, &mut pending, false)?;
+            (
+                ManifestPathRole::RegistryPackageMetadata,
+                ManifestPathRole::RegistryDependency,
+            )
+        } else {
+            (auxiliary, ManifestPathRole::ConfinedDependency)
+        };
+        if let Some(package) = manifest.get("package") {
+            check_paths(package, parent, root, &mut pending, package_role)?;
         }
-        for table in std::iter::once(&manifest)
-            .chain(manifest.get("workspace"))
+        if let Some(package) = manifest.pointer("/workspace/package") {
+            check_paths(package, parent, root, &mut pending, auxiliary)?;
+        }
+        for (section, target, table) in std::iter::once(("", None, &manifest))
+            .chain(
+                manifest
+                    .get("workspace")
+                    .map(|table| ("workspace.", None, table)),
+            )
             .chain(
                 manifest
                     .get("target")
                     .and_then(serde_json::Value::as_object)
                     .into_iter()
-                    .flat_map(|targets| targets.values()),
+                    .flat_map(|targets| {
+                        targets
+                            .iter()
+                            .map(|(target, table)| ("", Some(target), table))
+                    }),
             )
         {
             for kind in ["dependencies", "build-dependencies", "dev-dependencies"] {
                 if let Some(dependencies) = table.get(kind).and_then(serde_json::Value::as_object) {
-                    for dependency in dependencies.values() {
-                        check_paths(dependency, parent, root, &mut pending, true)?;
+                    for (name, entry) in dependencies {
+                        check_paths(entry, parent, root, &mut pending, dependency_role).map_err(
+                            |error| {
+                                let package = manifest
+                                    .pointer("/package/name")
+                                    .and_then(|value| value.as_str())
+                                    .unwrap_or("unknown package");
+                                let version = manifest
+                                    .pointer("/package/version")
+                                    .and_then(|value| value.as_str())
+                                    .unwrap_or("unknown version");
+                                let identity = format!("{package}@{version}");
+                                let manifest =
+                                    manifest_path.strip_prefix(root).unwrap_or(&manifest_path);
+                                let target = target.map_or_else(
+                                    || "unconditional".to_owned(),
+                                    |target| format!("{target:?}"),
+                                );
+                                let path = entry
+                                    .get("path")
+                                    .map(|path| format!(" path {path}"))
+                                    .unwrap_or_default();
+                                format!(
+                                    "{identity:?} manifest {manifest:?} target {target} \
+                                 {section}{kind}.{name:?}{path}: {error}"
+                                )
+                            },
+                        )?;
                     }
                 }
             }
         }
         for kind in ["lib", "bin", "example", "test", "bench"] {
             if let Some(targets) = manifest.get(kind) {
-                check_paths(targets, parent, root, &mut pending, false)?;
+                check_paths(targets, parent, root, &mut pending, auxiliary)?;
             }
         }
         manifests.push((manifest_path, manifest));
@@ -440,6 +531,39 @@ mod tests {
         );
     }
     #[test]
+    fn published_registry_paths_are_annotations_and_diagnostics_identify_confined_edges() {
+        let stage = Stage::new().unwrap();
+        let path = stage.root.join("Cargo.toml");
+        let head = "[package]\nname='fixture'\nversion='1.0.0'\n[target.'cfg(windows)'.build-dependencies.winapi]\n";
+        let manifest = format!("{head}version='0.2.5'\npath='..'\n");
+        fs::write(&path, &manifest).unwrap();
+        let budget = Budget::new(false).unwrap();
+        validate_registry_manifests(&stage.root, &budget).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), manifest);
+        for result in [
+            validate_manifests(&stage.root, &budget),
+            validate_dependency_manifests(&stage.root, &budget),
+        ] {
+            let error = result.unwrap_err();
+            for detail in [
+                "\"fixture@1.0.0\"",
+                "\"Cargo.toml\"",
+                "target \"cfg(windows)\"",
+                "build-dependencies.\"winapi\"",
+                "path \"..\"",
+            ] {
+                assert!(error.contains(detail), "{error}");
+            }
+        }
+        fs::write(&path, format!("{head}path='omitted'\n")).unwrap();
+        assert!(
+            validate_registry_manifests(&stage.root, &budget)
+                .unwrap_err()
+                .contains("requires a registry version")
+        );
+    }
+
+    #[test]
     fn omitted_auxiliary_targets_preserve_absence_without_relaxing_dependency_sources() {
         let stage = Stage::new().unwrap();
         let budget = Budget::new(false).unwrap();
@@ -468,6 +592,17 @@ mod tests {
                 .unwrap_err()
                 .contains("escapes source")
         );
+        let manifest_path = stage.root.join("Cargo.toml");
+        let registry_readme = manifest.replace("omitted/README.md", "../README.md");
+        fs::write(&manifest_path, &registry_readme).unwrap();
+        validate_registry_manifests(&stage.root, &budget).unwrap();
+        assert_eq!(fs::read_to_string(&manifest_path).unwrap(), registry_readme);
+        assert!(validate_dependency_manifests(&stage.root, &budget).is_err());
+        for required in ["build", "license-file"] {
+            let consumed = registry_readme.replace("readme=", &format!("{required}="));
+            fs::write(&manifest_path, consumed).unwrap();
+            assert!(validate_registry_manifests(&stage.root, &budget).is_err());
+        }
     }
     #[test]
     fn auxiliary_paths_check_existing_ancestors_and_allow_confined_parent_paths() {

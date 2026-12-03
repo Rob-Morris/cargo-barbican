@@ -10,6 +10,7 @@ The repo version is currently the shared semver carried by
 
 | Version | Date | Summary |
 |---|---|---|
+| [v0.46.1](changelog/v0.46.1.md) | 2026-12-03 | Complete Cargo tool reviews for legacy registry manifests |
 | [v0.46.0](changelog/v0.46.0.md) | 2026-12-03 | Pin and upgrade verified Barbican releases |
 | [v0.45.3](changelog/v0.45.3.md) | 2026-11-30 | Preserve inventory evidence for unsupported Cargo identities |
 | [v0.45.2](changelog/v0.45.2.md) | 2026-11-25 | Qualify the verified release bootstrap on hosted runners |

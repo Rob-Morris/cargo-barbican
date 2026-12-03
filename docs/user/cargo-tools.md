@@ -23,6 +23,15 @@ fail closed. Exact Git source materialisation preserves the repository workspace
 and auxiliary files. Dependencies requiring several different directory parents
 inside one Git repository are currently refused rather than rewritten.
 
+When qualified Cargo loads an authenticated crates.io package through the
+verified directory source, a legacy dependency declaration can retain a relative
+`path` alongside its registry version. Barbican retains the original manifest
+and uses Cargo's registry resolution for that declaration. The effective lock
+and original archive checksums still bind the selected packages. An explicit
+package README in that same registry context is retained as metadata. Build
+inputs and licence files still have to stay inside the verified source.
+Command workspaces and Git sources keep normal dependency-path confinement.
+
 Use direct invocation from a trusted launch context. Starting with ordinary
 `cargo barbican` can run a repository-selected compiler before Barbican starts.
 The compiler and scanners are trusted evaluators, not candidate tools.
