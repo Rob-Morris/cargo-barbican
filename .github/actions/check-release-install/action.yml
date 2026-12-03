@@ -14,7 +14,7 @@ runs:
     - name: Record hosted verifier version
       shell: bash
       run: gh --version
-    - name: Install with the standalone installer
+    - name: Install with the documented immutable installer
       id: standalone
       shell: bash
       env:
@@ -22,25 +22,39 @@ runs:
         RELEASE_VERSION: ${{ inputs.version }}
       run: |
         set -euo pipefail
+        umask 077
         root=$(mktemp -d "$RUNNER_TEMP/barbican-public-proof.XXXXXXXX")
-        sh scripts/install-barbican.sh --version "$RELEASE_VERSION" --install-dir "$root/install"
-        printf 'executable=%s/install/bin/cargo-barbican\n' "$root" >> "$GITHUB_OUTPUT"
+        root=$(cd "$root" && pwd -P)
+        gh api --hostname github.com -H 'Accept: application/vnd.github.raw+json' \
+          'repos/Rob-Morris/cargo-barbican/contents/scripts/install-barbican.sh?ref=7d3cdd6217cda06d9551b78c319cb70b03a7eeee' \
+          > "$root/install-barbican.sh"
+        /bin/sh "$root/install-barbican.sh" --version "$RELEASE_VERSION" --install-dir "$root/$RELEASE_VERSION"
+        printf 'executable=%s/%s/bin/cargo-barbican\n' "$root" "$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
     - name: Install with the pinned setup action
       id: setup
-      uses: Rob-Morris/cargo-barbican@fb138d380fd004be6fb1d93da5ceff2b540854cc
+      uses: Rob-Morris/cargo-barbican@7d3cdd6217cda06d9551b78c319cb70b03a7eeee
       with:
         version: ${{ inputs.version }}
-    - name: Check executable identity and static startup
+    - name: Check receipts, PATH selection and executable identity
       shell: bash
       env:
         STANDALONE: ${{ steps.standalone.outputs.executable }}
         ACTION: ${{ steps.setup.outputs.executable }}
+        ACTION_BIN: ${{ steps.setup.outputs.bin-dir }}
         RELEASE_VERSION: ${{ inputs.version }}
       run: |
         set -euo pipefail
         scratch=$(mktemp -d "$RUNNER_TEMP/barbican-public-smoke.XXXXXXXX")
         trap 'rm -rf "$scratch"' EXIT
+        root=${STANDALONE%/*/*/*}
         cmp "$STANDALONE" "$ACTION"
         cd "$scratch"
+        printf '%s\n' "$RELEASE_VERSION" > barbican-version
+        test "$(PATH=/usr/bin:/bin /bin/sh "$root/install-barbican.sh" --bin-dir barbican-version "$root")" = "${STANDALONE%/*}"
+        # Runner paths can include system symlinks such as /var on macOS.
+        test "$(command -v cargo-barbican)" = "$ACTION"
+        test "$ACTION" = "$ACTION_BIN/cargo-barbican"
+        test "$(PATH=/usr/bin:/bin /bin/sh "$root/install-barbican.sh" --check-installed \
+          --version "$RELEASE_VERSION" --install-dir "${ACTION_BIN%/*}")" = "$(cd "$ACTION_BIN" && pwd -P)"
         test "$(env -i PATH=/usr/bin:/bin HOME="$scratch" TMPDIR="$scratch" "$STANDALONE" --version)" = "cargo-barbican $RELEASE_VERSION"
         env -i PATH=/usr/bin:/bin HOME="$scratch" TMPDIR="$scratch" "$STANDALONE" toolchain trust show

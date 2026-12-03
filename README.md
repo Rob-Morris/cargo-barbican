@@ -1,6 +1,6 @@
 # cargo-barbican
 
-[![CI](https://github.com/Rob-Morris/cargo-barbican/actions/workflows/ci.yml/badge.svg)](https://github.com/Rob-Morris/cargo-barbican/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.45.3-blue)](docs/CHANGELOG.md) [![Docs](https://img.shields.io/badge/docs-repo-brightgreen.svg)](docs/README.md) [![Rust](https://img.shields.io/badge/Rust-1.95.0-fc8d62?logo=rust&logoColor=white)](https://blog.rust-lang.org/2026/04/16/Rust-1.95.0/) [![Install](https://img.shields.io/badge/install-verified%20binary-B7410E?logo=rust&logoColor=white)](docs/user/integration.md)
+[![CI](https://github.com/Rob-Morris/cargo-barbican/actions/workflows/ci.yml/badge.svg)](https://github.com/Rob-Morris/cargo-barbican/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.46.0-blue)](docs/CHANGELOG.md) [![Docs](https://img.shields.io/badge/docs-repo-brightgreen.svg)](docs/README.md) [![Rust](https://img.shields.io/badge/Rust-1.95.0-fc8d62?logo=rust&logoColor=white)](https://blog.rust-lang.org/2026/04/16/Rust-1.95.0/) [![Install](https://img.shields.io/badge/install-verified%20binary-B7410E?logo=rust&logoColor=white)](docs/user/integration.md)
 
 `cargo barbican` is a Cargo subcommand that makes it easier for Rust projects to
 manage dependency risk and defend against supply-chain attacks. It gives a Rust
@@ -107,7 +107,7 @@ the exact evaluator identity, archive route and refusal boundaries.
 ## Quickstart
 
 Install the exact reviewed checker release without compiling it. Supply an
-already trusted compatible GitHub CLI (`gh`; first tested baseline2.100.0),
+already trusted compatible GitHub CLI (`gh`; first tested baseline 2.100.0),
 read-only GitHub authentication and ordinary Unix utilities. No Python, jq or
 Rust compiler is needed to install/start the checker. Review the pinned
 installer before running its local copy; do not pipe a fetched script to a shell.
@@ -115,12 +115,13 @@ installer before running its local copy; do not pipe a fetched script to a shell
 ```sh
 bootstrap=$(mktemp -d)
 gh api --hostname github.com -H 'Accept: application/vnd.github.raw+json' \
-  'repos/Rob-Morris/cargo-barbican/contents/scripts/install-barbican.sh?ref=fb138d380fd004be6fb1d93da5ceff2b540854cc' \
+  'repos/Rob-Morris/cargo-barbican/contents/scripts/install-barbican.sh?ref=7d3cdd6217cda06d9551b78c319cb70b03a7eeee' \
   > "$bootstrap/install-barbican.sh"
 # Review the downloaded pinned source before continuing.
+version=0.46.0
 mkdir -p "$HOME/.local/barbican"
-sh "$bootstrap/install-barbican.sh" --version 0.45.3 --install-dir "$HOME/.local/barbican/0.45.3"
-"$HOME/.local/barbican/0.45.3/bin/cargo-barbican" --version
+sh "$bootstrap/install-barbican.sh" --version "$version" --install-dir "$HOME/.local/barbican/$version"
+"$HOME/.local/barbican/$version/bin/cargo-barbican" --version
 ```
 
 The [complete installation guide](docs/user/verified-releases.md) explains
@@ -129,16 +130,21 @@ selection. Installation never overwrites a shared Cargo bin directory or its
 ledgers. Provenance establishes distribution identity/integrity, not benignness
 or policy admission. Review the release before use.
 
+For a repository that [pins Barbican](docs/user/integration.md#pin-the-same-barbican-release-locally-and-in-ci),
+use `cargo-barbican self upgrade <exact-version>` once it has a release that
+supports the command. If your current checker predates `self upgrade`, use the
+[verified installer to migrate](docs/user/verified-releases.md#upgrading-from-an-older-release).
+
 For new ordinary GitHub CI, pin the setup source and the release separately:
 
 ```yaml
 permissions:
   contents: read
 steps:
-  - uses: Rob-Morris/cargo-barbican@fb138d380fd004be6fb1d93da5ceff2b540854cc
+  - uses: Rob-Morris/cargo-barbican@7d3cdd6217cda06d9551b78c319cb70b03a7eeee
     id: barbican
     with:
-      version: 0.45.3
+      version: 0.46.0
 ```
 
 Use `steps.barbican.outputs.executable` for checker commands. The action also
@@ -150,7 +156,7 @@ Source compilation is an explicit option. Use already trusted stable Rust
 an unaccepted repository compiler:
 
 ```sh
-cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.45.3
+cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.46.0
 ```
 
 Neither route bootstraps trust in its own verifier/compiler. Keep exact pins;
@@ -163,7 +169,7 @@ Use an already trusted, explicitly selected compiler for Cargo-based
 scaffolding, so the repository cannot auto-select an unaccepted compiler:
 
 ```bash
-cargo barbican policy init --toolchain <exact-channel>
+cargo barbican self init --toolchain <exact-channel>
 ```
 
 With a trusted selected compiler, run `cargo barbican toolchain check`, then

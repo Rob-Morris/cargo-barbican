@@ -3,7 +3,7 @@
 This guide covers existing Rust repositories and new projects adopting
 cargo-barbican as a dependency policy gate.
 
-`cargo barbican policy init` creates policy scaffolding. It does not review,
+`cargo barbican self init` creates policy scaffolding. It does not review,
 approve, or certify the dependencies already in the repository.
 
 The insiders release supports macOS and Linux and installs from an immutable
@@ -35,13 +35,13 @@ accept and perform checked installation. That guide also explains separate
 repository admission and its narrower qualified native support matrix.
 
 ```sh
-cargo barbican policy init --toolchain <exact-channel>
+cargo barbican self init --toolchain <exact-channel>
 ```
 
 For example, **only if 1.95.0 is the compiler you deliberately selected**:
 
 ```bash
-cargo barbican policy init --toolchain 1.95.0
+cargo barbican self init --toolchain 1.95.0
 ```
 
 The command creates missing scaffold files:
@@ -103,7 +103,7 @@ Review `barbican.toml` before enforcing the policy. It is explicit repo policy,
 not hidden runtime default state.
 
 Without toolchain admission enabled,
-`cargo barbican policy init --toolchain 1.95.0 --ci github` additionally emits a
+`cargo barbican self init --toolchain 1.95.0 --ci github` additionally emits a
 `.github/workflows/barbican.yml` enforcement workflow (it fails closed rather
 than overwriting an existing one). With admission enabled, use the already
 trusted direct `cargo-barbican` executable and add `--ci-bootstrap CONFIG.json`

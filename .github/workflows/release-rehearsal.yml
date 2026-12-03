@@ -33,26 +33,19 @@ jobs:
         id: baseline
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.identity.outputs.version }}
         run: |
           set -euo pipefail
-          tag=$(gh api --hostname github.com repos/Rob-Morris/cargo-barbican/releases/latest --jq '
-            select(.immutable == true and .draft == false and .prerelease == false) | .tag_name
-          ')
-          case "$tag" in
-            *[!v0-9.]*) echo 'Invalid Barbican baseline tag' >&2; exit 1 ;;
-          esac
-          if ! printf '%s\n' "$tag" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
-            echo 'The latest Barbican release is not an immutable stable baseline' >&2
-            exit 1
-          fi
-          printf 'Candidate %s, signed installer baseline %s\n' "$GITHUB_SHA" "$tag"
-          printf 'version=%s\n' "${tag#v}" >> "$GITHUB_OUTPUT"
+          version=$(python3 -I -B scripts/release_protocol.py previous --version "$RELEASE_VERSION")
+          printf 'Candidate %s, signed predecessor v%s\n' "$GITHUB_SHA" "$version"
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
 
   payloads:
     needs: candidate
     uses: ./.github/workflows/release-payloads.yml
     with:
       version: ${{ needs.candidate.outputs.version }}
+      upgrade-baseline: ${{ needs.candidate.outputs.baseline }}
 
   compare_notices:
     needs: [candidate, payloads]
@@ -100,7 +93,16 @@ jobs:
         env:
           EXPECTED: ${{ steps.install.outputs.executable }}
           ACTUAL: ${{ steps.candidate_action.outputs.executable }}
-        run: cmp "$EXPECTED" "$ACTUAL"
+          ACTION_BIN: ${{ steps.candidate_action.outputs.bin-dir }}
+          RELEASE_VERSION: ${{ needs.candidate.outputs.baseline }}
+        run: |
+          set -eu
+          cmp "$EXPECTED" "$ACTUAL"
+          test "$(command -v cargo-barbican)" = "$ACTUAL"
+          test "$ACTUAL" = "$ACTION_BIN/cargo-barbican"
+          bin=$(PATH=/usr/bin:/bin /bin/sh scripts/install-barbican.sh --check-installed \
+            --version "$RELEASE_VERSION" --install-dir "${ACTION_BIN%/*}")
+          test "$bin" = "$(cd "$ACTION_BIN" && pwd -P)"
 
   verdict:
     if: always()

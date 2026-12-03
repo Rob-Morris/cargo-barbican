@@ -42,9 +42,9 @@ permissions:
   contents: read
 steps:
   - id: barbican
-    uses: Rob-Morris/cargo-barbican@fb138d380fd004be6fb1d93da5ceff2b540854cc
+    uses: Rob-Morris/cargo-barbican@7d3cdd6217cda06d9551b78c319cb70b03a7eeee
     with:
-      version: 0.45.3
+      version: 0.46.0
 ```
 
 Use the exact `steps.barbican.outputs.executable` for checker commands. Pin and
@@ -53,9 +53,14 @@ remains an explicit alternative. Use the already trusted stable Rust 1.95.0
 compiler:
 
 ```sh
-cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.45.3
+cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.46.0
 cargo install --locked cargo-deny@0.19.6 cargo-audit@0.22.1
 ```
+
+For an existing job, update its exact release input or the `barbican-version`
+it reads. Review the setup action SHA separately. Use the receipt-capable
+action above if your integration checks the installation evidence. See the
+[migration instructions](verified-releases.md#upgrading-from-an-older-release).
 
 See [integration.md](integration.md#prerequisites) for the review-then-pin
 rationale for `cargo-deny` and `cargo-audit`, and what it looks like when
@@ -66,7 +71,7 @@ rationale for `cargo-deny` and `cargo-audit`, and what it looks like when
 The fastest way to get a working gate is to let cargo-barbican emit it:
 
 ```bash
-cargo barbican policy init --toolchain 1.95.0 --ci github
+cargo barbican self init --toolchain 1.95.0 --ci github
 ```
 
 This writes `.github/workflows/barbican.yml` — a single fail-closed gate job
@@ -98,6 +103,14 @@ change with no repo change (see above), so add a nightly `audit` run as shown in
 the worked example below. Everything else in the worked example mirrors the
 generated gate; treat it as the version to adapt when your repo already has
 workflow files.
+
+A generated workflow for a declared `barbican-version` uses that pin. An
+admission-enabled provider for this route must vendor the reviewed installer
+with installation evidence at `vendor/install-barbican.sh` and produce the
+verified version root at `$tools_root/barbican`. Provision the exact release
+approved by the protected checkout. The generated controller checks the
+installation before invoking that checker and supplies the approved pin to
+the gates. The existing provider route remains available for unpinned repos.
 
 ## Maintainer-dispatched admission
 
@@ -254,7 +267,7 @@ after a test-gate failure; consumers still need their own deployment review.
 ## Worked example
 
 ```yaml
-# Synced from cargo-barbican v0.45.3
+# Synced from cargo-barbican v0.46.0
 #
 # cargo-barbican CI enforcement gate.
 #
@@ -302,9 +315,9 @@ jobs:
           persist-credentials: false
       - id: barbican
         name: Set up the exact verified Barbican release
-        uses: Rob-Morris/cargo-barbican@fb138d380fd004be6fb1d93da5ceff2b540854cc
+        uses: Rob-Morris/cargo-barbican@7d3cdd6217cda06d9551b78c319cb70b03a7eeee
         with:
-          version: 0.45.3
+          version: 0.46.0
       - id: toolchain
         name: Install the pinned Rust toolchain
         # Reads rust-toolchain.toml; pin your toolchain there for reproducible gates.
@@ -455,9 +468,9 @@ jobs:
         with:
           persist-credentials: false
       - id: barbican
-        uses: Rob-Morris/cargo-barbican@fb138d380fd004be6fb1d93da5ceff2b540854cc
+        uses: Rob-Morris/cargo-barbican@7d3cdd6217cda06d9551b78c319cb70b03a7eeee
         with:
-          version: 0.45.3
+          version: 0.46.0
       - run: rustup toolchain install
       - run: cargo install --locked cargo-deny@0.19.6 cargo-audit@0.22.1
       - run: cargo fetch --locked
@@ -528,7 +541,7 @@ invocation context, not the shell directory where you set the configuration.
 From the intended Cargo workspace:
 
 ```sh
-cargo barbican policy init --pre-commit-hook
+cargo barbican self init --pre-commit-hook
 ```
 
 Init copies `.barbican/hooks/pre-commit` only when absent, without executable
@@ -545,7 +558,7 @@ copy only to an absent destination:
 
 ```sh
 barbican_source=$(mktemp -d) &&
-git clone --depth 1 --branch v0.45.3 \
+git clone --depth 1 --branch v0.46.0 \
   https://github.com/Rob-Morris/cargo-barbican "$barbican_source/upstream" &&
 cat "$barbican_source/upstream/templates/hooks/pre-commit"
 ```

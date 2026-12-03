@@ -14,20 +14,21 @@ script piped to a shell:
 ```sh
 bootstrap=$(mktemp -d)
 gh api --hostname github.com -H 'Accept: application/vnd.github.raw+json' \
-  'repos/Rob-Morris/cargo-barbican/contents/scripts/install-barbican.sh?ref=fb138d380fd004be6fb1d93da5ceff2b540854cc' \
+  'repos/Rob-Morris/cargo-barbican/contents/scripts/install-barbican.sh?ref=7d3cdd6217cda06d9551b78c319cb70b03a7eeee' \
   > "$bootstrap/install-barbican.sh"
 # Review the downloaded pinned source before continuing.
+version=0.46.0
 mkdir -p "$HOME/.local/barbican"
-sh "$bootstrap/install-barbican.sh" --version 0.45.3 --install-dir "$HOME/.local/barbican/0.45.3"
+sh "$bootstrap/install-barbican.sh" --version "$version" --install-dir "$HOME/.local/barbican/$version"
+"$HOME/.local/barbican/$version/bin/cargo-barbican" --version
 ```
 
-Select an explicitly reviewed published version; the example pins `0.45.3`.
-
-Create the parent first; it must be owned by you without group/other write access. This is a
-version installation root, containing `bin/cargo-barbican` and `LICENSES.txt`,
-not an existing shared bin directory. Invoke the reported exact executable or
-add its bin directory to your own PATH. Setup does not modify shell profiles,
-Cargo installation ledgers, toolchains or scanner installations.
+Select an explicitly reviewed published version. Create the parent first and
+keep it owned by you without group/other write access. The version directory
+holds the executable, notices and installation evidence. Invoke the reported
+exact executable or use [scoped PATH activation](integration.md#pin-the-same-barbican-release-locally-and-in-ci)
+with this reviewed installer. Setup does not modify shell profiles, Cargo
+installation ledgers, toolchains or scanner installations.
 
 Supply an already trusted compatible GitHub CLI and read-only GitHub auth.
 2.100.0 is the first tested verifier baseline; a version string is not tool
@@ -70,24 +71,61 @@ write permissions, persistent cache or source compilation for checker setup.
 Inputs pass through environment variables, never executable shell expressions.
 
 Existing consumer workflows and specialised admission providers are never
-rewritten automatically. New ordinary CI uses the reviewed setup commit and
-exact `0.45.3` release; [CI integration](ci.md) shows the concrete pins. Admission-enabled
-providers must install before candidate checkout, retain their own reviewed
-identity, and use the exact checker path rather than a candidate PATH entry.
+rewritten automatically. [CI integration](ci.md) shows the reviewed setup
+commit and exact release for new ordinary CI. Admission-enabled providers
+install before candidate checkout, retain their own reviewed identity, and
+invoke the exact checker path.
 
 A successful download/provenance check establishes distribution identity and
 integrity. It is not a tool/compiler admission receipt or approval of a release.
 A validly signed functional defect requires normal incident handling and a
 corrected new version; a failed post-publication job does not revoke signatures.
 
+## Upgrading from an older release
+
+Barbican v0.45.3 and earlier use the existing explicit install workflow.
+Install the reviewed new release into a fresh version directory using the
+[standalone installer above](#standalone-installer), or update the exact version
+input of a reviewed setup action in CI. Older installs may lack the evidence
+needed for scoped activation. If you need to activate such a version by pin,
+verify and reinstall it into a fresh protected root with the current installer.
+Keep the old executable available until the new setup works.
+The [v0.45.3 install guide](https://github.com/Rob-Morris/cargo-barbican/blob/v0.45.3/docs/user/verified-releases.md)
+has the instructions for keeping a legacy setup on that release.
+
+For a repository with no `barbican-version`, run
+`self init --barbican-version <exact-version>` with the newly installed
+explicit executable and an already trusted Cargo from the repository root.
+Supply `--toolchain <exact-channel>` if the repository has no exact Rust
+toolchain pin yet. Init fills in any missing policy scaffold. If the repository
+already has a Barbican pin, update it to the newly verified version and review the diff. Update
+the installer called by the local runner and review any CI action SHA change
+separately. Run `cargo-barbican self status` and the normal local and CI checks
+after activating the new release.
+
+For subsequent changes, run `cargo-barbican self upgrade <exact-version>`
+from the repository root using its active trusted version. The next invocation
+of the configured runner selects the changed pin. To roll back, restore the
+reviewed previous pin and rerun the runner. Its installation must still be
+available in the selected install root, or be verified and reinstalled first.
+An independently approved CI pin changes through that workflow's own review.
+
 ## Consumer-owned admission provider
 
 The provider/controller/approved-input revisions remain exact reviewed choices.
 Existing files are never rewritten automatically. Vendor the reviewed installer
-from `fb138d380fd004be6fb1d93da5ceff2b540854cc` into the provider (and review that
-source); hard-code the chosen exact accepted release in its script. Do not fetch
+from the [immutable revision above](#standalone-installer) into the provider
+and review that source. Hard-code the chosen exact accepted release in its script. Do not fetch
 and execute an unpinned remote shell script. The initial signed-public-release
 acceptance gate must complete before adopting this recipe.
+
+For a controller generated with a repository release pin, vendor a reviewed
+installer revision with `--read-pin`, `--check-installed`, and installation
+evidence at `vendor/install-barbican.sh`. Select the exact approved release
+with a checker that supports `--approved-barbican-pin`. Keep the complete
+verified `$tools_root/barbican` directory as well as the provider's existing
+`$tools_root/bin` contract. The controller checks that directory before
+running the checker.
 
 The controller passes a fresh private `tools_root`. Add the checker to the
 provider's complete `tools_root/bin` contract while retaining notices:

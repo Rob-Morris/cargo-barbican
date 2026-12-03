@@ -6,7 +6,7 @@ policy files: `barbican.toml` (behaviour policy) and `reviewed-targets.toml`
 covers how the CLI `--min-age-days` override and the delegated `deny.toml`
 boundary interact with them.
 
-`cargo barbican policy init` scaffolds both files from the shipped templates.
+`cargo barbican self init` scaffolds both files from the shipped templates.
 For the adoption sequence around them, see [adoption.md](adoption.md). For
 per-command usage, see [commands.md](commands.md); for exact behaviour
 contracts, see [../functional/cli.md](../functional/cli.md).

@@ -394,3 +394,99 @@ fn copied_standalone_template_cannot_satisfy_the_reviewed_family_gate() {
     );
     f.ok(&mut f.barbican(&["pin", "check"]));
 }
+
+#[test]
+fn self_init_keeps_legacy_route_and_generated_integrations_share_the_pin() {
+    let f = Fixture::new();
+    let version = env!("CARGO_PKG_VERSION");
+    f.ok(&mut f.barbican(&[
+        "self",
+        "init",
+        "--barbican-version",
+        version,
+        "--ci",
+        "github",
+        "--pre-commit-hook",
+    ]));
+    assert_eq!(
+        fs::read_to_string(f.path("barbican-version")).unwrap(),
+        format!("{version}\n")
+    );
+    let workflow = fs::read_to_string(f.path(".github/workflows/barbican.yml")).unwrap();
+    assert!(workflow.contains("version: ${{ steps.barbican_pin.outputs.version }}"));
+    assert!(
+        workflow.contains(r#"test "$(command -v cargo-barbican)" = "$BARBICAN" && cargo-barbican"#)
+    );
+    assert!(
+        fs::read_to_string(f.path(HOOK))
+            .unwrap()
+            .contains("--bin-dir barbican-version")
+    );
+    f.ok(&mut f.barbican(&["policy", "init"]));
+    assert_eq!(
+        fs::read_to_string(f.path("barbican-version")).unwrap(),
+        format!("{version}\n")
+    );
+    assert!(rendered(&f.ok(&mut f.barbican(&["policy", "--help"]))).contains("self init"));
+}
+
+#[test]
+fn release_drift_blocks_a_gate_before_cargo_but_status_remains_available() {
+    let f = Fixture::new();
+    let installed = Fixture::new();
+    f.write("barbican-version", "9.8.7\n");
+    let status = f.run(
+        f.barbican(&["self", "status"])
+            .env("PATH", "/usr/bin:/bin")
+            .env("BARBICAN_INSTALL_ROOT", &installed.root),
+    );
+    assert!(!status.status.success());
+    let report = rendered(&status);
+    assert!(report.contains("Repository pin: 9.8.7"));
+    assert!(report.contains("running release is not 9.8.7"));
+    let gate = f.run(f.barbican(&["gatehouse", "policy-check"]).env("PATH", ""));
+    assert!(!gate.status.success());
+    assert!(rendered(&gate).contains("this repository expects cargo-barbican 9.8.7"));
+
+    let rejected = f.run(
+        f.barbican(&["self", "upgrade", "9.8.8"])
+            .env("BARBICAN_INSTALL_ROOT", f.path("repo-controlled-install")),
+    );
+    assert!(!rejected.status.success());
+    assert!(rendered(&rejected).contains("installations must be outside"));
+    assert_eq!(
+        fs::read_to_string(f.path("barbican-version")).unwrap(),
+        "9.8.7\n"
+    );
+    assert!(!f.path("repo-controlled-install").exists());
+}
+
+#[test]
+fn approved_release_pin_is_rejected_before_static_non_gate_dispatch() {
+    let f = Fixture::new();
+    let result = f.run(&mut f.barbican(&[
+        "--approved-barbican-pin",
+        "/unused/barbican-version",
+        "toolchain",
+        "trust",
+        "show",
+    ]));
+    assert!(!result.status.success());
+    assert!(rendered(&result).contains("applies to repository gates and self status"));
+}
+
+#[test]
+fn verified_upgrade_changes_the_pin_used_by_the_next_runner() {
+    let f = Fixture::new();
+    let scripts =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tests/install_barbican_test.py");
+    f.ok(f
+        .command("python3")
+        .arg("-B")
+        .arg(scripts)
+        .arg("InstallerTest.test_cli_upgrade_commits_pin_and_next_runner_uses_plain_name")
+        .env(
+            "BARBICAN_TEST_UPGRADE_BINARY",
+            env!("CARGO_BIN_EXE_cargo-barbican"),
+        ));
+}

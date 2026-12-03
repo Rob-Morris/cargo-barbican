@@ -96,21 +96,45 @@ assert_contains docs/user/integration.md "cargo-audit@0.22.1" "reviewed cargo-au
 assert_contains docs/user/ci.md "--tag v$crate_version" "immutable release install tag"
 assert_contains docs/user/ci.md "cargo-deny@0.19.6 cargo-audit@0.22.1" "reviewed delegate versions"
 assert_contains docs/user/ci.md "actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10" "pinned checkout action"
-setup_revision=fb138d380fd004be6fb1d93da5ceff2b540854cc
-assert_contains .github/actions/check-release-install/action.yml \
-  "uses: Rob-Morris/cargo-barbican@$setup_revision" "exact reviewed setup action"
+proof_action=.github/actions/check-release-install/action.yml
+proof_source=$(read_file "$proof_action")
+setup_revision=$(printf '%s\n' "$proof_source" | sed -n 's|^      uses: Rob-Morris/cargo-barbican@||p')
+printf '%s\n' "$setup_revision" | grep -Eq '^[0-9a-f]{40}$' &&
+  [ "${#setup_revision}" -eq 40 ] || fail "$proof_action must pin one exact setup action SHA"
+assert_setup_examples() {
+  file_label=$1
+  awk -v action="Rob-Morris/cargo-barbican@$setup_revision" -v version="$crate_version" '
+    /^[[:space:]]+-[[:space:]]/ && awaiting_version { invalid=1; awaiting_version=0 }
+    /^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]+Rob-Morris\/cargo-barbican@/ {
+      sub(/^.*uses:[[:space:]]+/, "")
+      if ($1 != action || awaiting_version) invalid=1
+      actions++
+      awaiting_version=1
+    }
+    awaiting_version && /^[[:space:]]+version:[[:space:]]/ {
+      if ($2 != version) invalid=1
+      awaiting_version=0
+    }
+    END { exit (invalid || !actions || awaiting_version) }
+  ' || fail "$file_label must use setup action $setup_revision and release $crate_version in every example"
+}
+for file in "$proof_action" README.md docs/user/verified-releases.md; do
+  assert_contains "$file" "contents/scripts/install-barbican.sh?ref=$setup_revision" "matching reviewed standalone installer"
+done
+for file in README.md docs/user/verified-releases.md; do
+  content=$(read_file "$file")
+  printf '%s\n' "$content" | grep -Fxq "version=$crate_version" || fail "$file is missing the current standalone install version"
+done
 for file in README.md docs/user/integration.md docs/user/ci.md; do
-  assert_contains "$file" "uses: Rob-Morris/cargo-barbican@$setup_revision" "exact reviewed setup action"
-  assert_contains "$file" "version: $crate_version" "exact checker release input"
+  content=$(read_file "$file")
+  printf '%s\n' "$content" | assert_setup_examples "$file" || exit 1
 done
 policy_source=$(read_file crates/cargo-barbican/src/commands/policy.rs)
 workflow=$(printf '%s\n' "$policy_source" | awk '
   /^const GITHUB_CI_WORKFLOW:/ {capture=1}
   capture {print; if ($0 ~ /^"#;/) exit}
 ')
-for expected in "uses: Rob-Morris/cargo-barbican@$setup_revision" "version: $crate_version"; do
-  printf '%s\n' "$workflow" | grep -qF -- "$expected" || fail "active generated workflow is missing $expected"
-done
+printf '%s\n' "$workflow" | assert_setup_examples 'active generated workflow' || exit 1
 if printf '%s\n' "$workflow" | grep -qF 'cargo install --locked --git'; then
   fail 'active generated workflow still recompiles the checker'
 fi

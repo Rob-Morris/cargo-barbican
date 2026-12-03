@@ -1,4 +1,4 @@
-<!-- Synced from cargo-barbican v0.45.3; consumer-owned: tailor locally and review upstream diffs when upgrading. -->
+<!-- Synced from cargo-barbican v0.46.0; consumer-owned: tailor locally and review upstream diffs when upgrading. -->
 
 # Dependency Review: <subject>
 

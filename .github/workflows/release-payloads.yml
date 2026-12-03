@@ -6,6 +6,10 @@ on:
       version:
         required: true
         type: string
+      upgrade-baseline:
+        description: Published predecessor to verify with the candidate during rehearsal
+        required: false
+        type: string
     outputs:
       linux-artifact:
         value: ${{ jobs.build_linux.outputs.artifact-id }}
@@ -43,8 +47,8 @@ jobs:
           compiler_version=$("$compiler" --version --verbose)
           printf '%s\n' "$compiler_version"
           grep -Fxq 'release: 1.95.0' <<<"$compiler_version"
-          RUSTC="$compiler" RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= RUSTC_BOOTSTRAP=-1 \
-            CARGO_ENCODED_RUSTFLAGS= cargo +1.95.0 build --locked --release --bin cargo-barbican
+          RUSTC="$compiler" RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER='' RUSTC_BOOTSTRAP=-1 \
+            CARGO_ENCODED_RUSTFLAGS='' cargo +1.95.0 build --locked --release --bin cargo-barbican
           for receipt in target/release/build/curve25519-dalek-*/output; do
             grep -F 'cargo:rustc-cfg=curve25519_dalek_backend=' "$receipt"
             if grep -Fxq 'cargo:rustc-cfg=nightly' "$receipt"; then
@@ -140,7 +144,18 @@ jobs:
           python3 -I -B scripts/release_protocol.py smoke --directory "$RUNNER_TEMP/payloads/$RELEASE_TARGET" \
             --version "$RELEASE_VERSION" --source "$RELEASE_SOURCE" --run-id "$RELEASE_RUN" --target "$RELEASE_TARGET"
       - name: Hermetic installer refusal and publication contract
-        run: python3 scripts/tests/install_barbican_test.py
+        run: |
+          export BARBICAN_TEST_UPGRADE_BINARY="$RUNNER_TEMP/payloads/$RELEASE_TARGET/cargo-barbican-v$RELEASE_VERSION-$RELEASE_TARGET"
+          python3 -B scripts/tests/install_barbican_test.py
+      - name: Rehearse a pin transition with the candidate and a real signed release
+        if: inputs.upgrade-baseline != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE: ${{ inputs.upgrade-baseline }}
+        run: |
+          sh scripts/check-release-transition.sh rehearsal \
+            "$RUNNER_TEMP/payloads/$RELEASE_TARGET/cargo-barbican-v$RELEASE_VERSION-$RELEASE_TARGET" \
+            "$RELEASE_VERSION" "$BASELINE"
       - run: sh scripts/check_vendored_source.sh
       - run: rustup toolchain install
       - name: Provision independently reviewed scanner for actual payload adoption

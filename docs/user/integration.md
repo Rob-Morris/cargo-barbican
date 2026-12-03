@@ -4,19 +4,79 @@ How a consumer repo adopts cargo-barbican.
 
 > The core Rust reviewed-target flow now exists end-to-end.
 
+
+## Pin the same Barbican release locally and in CI
+
+Use the [pinned verified installer](verified-releases.md#standalone-installer)
+for both the initial installation and local `--bin-dir` activation.
+Install the exact release into a version directory under a protected,
+operator-owned installation root. A common root is
+`$HOME/.local/barbican`. The directory for a release is
+`<install-root>/<version>`. Use a fresh root when migrating an existing
+install that predates installation evidence.
+
+Run the trusted installed checker with
+`self init --barbican-version <version>` to create `barbican-version`.
+Commit the pin with the reviewed integration. The file contains one stable
+`N.N.N` version followed by a newline. With an opt-in pin, `self init --ci github`
+generates ordinary CI that reads that exact pin. `policy init` remains
+compatible with older integrations.
+
+For a repository that already has a runner such as `./check`, put this
+activation at the start of that runner, from the workspace root. Configure
+`BARBICAN_INSTALLER` once in trusted local setup as the absolute path to the
+reviewed installer. Set `BARBICAN_INSTALL_ROOT` when using a custom install root.
+
+```sh
+: "${BARBICAN_INSTALLER:?set the absolute path to the reviewed installer}"
+case "$BARBICAN_INSTALLER" in /*) ;; *) exit 1 ;; esac
+barbican_bin=$(PATH=/usr/bin:/bin /bin/sh "$BARBICAN_INSTALLER" --bin-dir \
+  barbican-version "${BARBICAN_INSTALL_ROOT:-$HOME/.local/barbican}") || exit 1
+export PATH="$barbican_bin:$PATH"
+hash -r
+test "$(command -v cargo-barbican)" = "$barbican_bin/cargo-barbican" || exit 1
+```
+
+Every step can now invoke `cargo-barbican` by name. `--bin-dir` is local and
+read-only. It checks trusted installation evidence and hashes the installed
+bytes before returning a directory. Setup must succeed before the runner
+dispatches its Barbican steps. The GitHub setup action verifies installation
+and exports its exact `bin-dir` and `executable`. In an existing CI job, give
+the action the exact pin read by the trusted setup stage and check that the
+plain command resolves to its returned path before running the checks.
+
+Run `cargo-barbican self status` for installation and integration diagnostics.
+Then observe the normal runner locally and in CI to confirm that both reach
+the pinned executable. An independently trusted workflow that checks an
+untrusted candidate supplies the effective pin from reviewed authority using
+`--approved-barbican-pin /absolute/approved/barbican-version`. Keep actual
+checker dispatch under that workflow's authority. Ordinary CI that the
+candidate can edit provides local/CI version parity for reviewed code.
+
+Use `cargo-barbican self upgrade <version>` to fetch, verify and install an
+explicitly reviewed release, then update the repo pin. Put an independently
+reviewed `gh` with protected ownership and permissions on your setup PATH when
+your existing `gh` is installed under a shared writable directory. The next runner
+invocation activates the new version in its own PATH. Review the pin diff as
+part of the upgrade and qualify the proposed version separately when the
+gate still uses an older approved pin.
+If the active checker predates `self upgrade`, follow the
+[manual migration path](verified-releases.md#upgrading-from-an-older-release).
+
+
 ## Prerequisites
 
 The default checker setup is the [verified exact-release installer](verified-releases.md)
 or its thin pinned GitHub action. Supply a trusted compatible `gh` (first tested
-baseline2.100.0), read-only auth, network access and ordinary Unix utilities.
+baseline 2.100.0), read-only auth, network access and ordinary Unix utilities.
 No compiler/Python/jq is needed to install/start the checker. Core binary hosts
 are macOS15+ ARM64 and GNU Linux x86-64 glibc2.35+ with libgcc_s.so.1.
 
 ```yaml
-- uses: Rob-Morris/cargo-barbican@fb138d380fd004be6fb1d93da5ceff2b540854cc
+- uses: Rob-Morris/cargo-barbican@7d3cdd6217cda06d9551b78c319cb70b03a7eeee
   id: barbican
   with:
-    version: 0.45.3
+    version: 0.46.0
 ```
 
 Use job `permissions: contents: read` and the exact `executable` output.
@@ -135,7 +195,7 @@ Follow [Adoption](adoption.md) for the ordered new/existing project journey.
 Install this release using its immutable identity:
 
 ```bash
-cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.45.3 cargo-barbican
+cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.46.0 cargo-barbican
 ```
 
 Init preserves regular policy/process/template files and completed records.
@@ -149,7 +209,7 @@ release into a scratch area. This does not assume an upstream checkout:
 
 ```sh
 barbican_source=$(mktemp -d)
-git clone --depth 1 --branch v0.45.3 \
+git clone --depth 1 --branch v0.46.0 \
   https://github.com/Rob-Morris/cargo-barbican "$barbican_source/upstream"
 # Review templates in "$barbican_source/upstream/templates" before copying.
 ```
@@ -170,7 +230,7 @@ and copying desired files.
 
 ## Versioning and re-sync
 
-Every shipped template carries `Synced from cargo-barbican v0.45.3` provenance.
+Every shipped template carries `Synced from cargo-barbican v0.46.0` provenance.
 The process README and record template are consumer-owned and may be tailored.
 On upgrade, install the reviewed immutable release, obtain its templates in a
 scratch checkout as above, and review diffs before merging desired changes.

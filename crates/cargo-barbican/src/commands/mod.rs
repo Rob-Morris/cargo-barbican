@@ -24,6 +24,7 @@ mod resolve;
 mod review;
 mod scaffold_fs;
 mod scratch_dir;
+mod self_management;
 mod toolchain;
 mod update;
 mod verify;
@@ -67,6 +68,7 @@ pub(crate) use render::{
     escape_render_field, fail, join_display, render_allowed_policy_exceptions,
     render_incomplete_release_age_exception_review_record, render_release_age_report,
 };
+pub(crate) use self_management::parse_barbican_version;
 pub(crate) use workspace::{
     REVIEW_RECORDS_DIR, collect_relative_files_matching, insert_review_root_paths, review_paths,
     workspace_manifest_paths,
@@ -106,6 +108,7 @@ fn run_at(
     stderr: &mut dyn Write,
     progress: crate::tool_intake::ProgressTarget,
 ) -> Result<ExitCode, CommandError> {
+    self_management::validate_pin_option(&cli)?;
     let current_dir = env::current_dir().map_err(CommandError::Io)?;
     if ioc::is_static(&cli) {
         return ioc::run(
@@ -142,9 +145,12 @@ fn run_at(
     }
     if let Some(root) = crate::toolchain_intake::policy_init_root(&cli, &current_dir)
         .map_err(CommandError::ToolchainIntake)?
-        && let Command::Policy { command } = cli.command
+        && let Some(args) = cli.policy_init_args()
     {
-        return policy::run_policy(command, &root, stdout);
+        return policy::run_policy_init(args, &root, stdout);
+    }
+    if let Some(outcome) = self_management::dispatch(&cli, &current_dir, stdout) {
+        return outcome;
     }
     let base_url = crates_io_base_url()?;
     if base_url != DEFAULT_CRATES_IO_BASE_URL {
@@ -233,7 +239,10 @@ where
     C: CratesIoClient + ?Sized,
     R: CommandRunner + ?Sized,
 {
-    match dispatch_command(cli, current_dir, client, runner, now, stdout, stderr, false) {
+    let result = self_management::validate_pin_option(&cli).and_then(|()| {
+        dispatch_command(cli, current_dir, client, runner, now, stdout, stderr, false)
+    });
+    match result {
         Ok(exit_code) => Ok(exit_code),
         Err(error) => fail(stderr, error),
     }
@@ -276,10 +285,14 @@ where
     }
     if let Some(root) = crate::toolchain_intake::policy_init_root(&cli, current_dir)
         .map_err(CommandError::ToolchainIntake)?
-        && let Command::Policy { command } = cli.command
+        && let Some(args) = cli.policy_init_args()
     {
-        return policy::run_policy(command, &root, stdout);
+        return policy::run_policy_init(args, &root, stdout);
     }
+    if let Some(outcome) = self_management::dispatch(&cli, current_dir, stdout) {
+        return outcome;
+    }
+    self_management::check_before_discovery(&cli, current_dir)?;
     let static_root = crate::toolchain_intake::gate_preflight(&cli, current_dir, now)
         .map_err(CommandError::ToolchainIntake)?;
     let current_dir = static_root.as_deref().unwrap_or(current_dir);
@@ -291,6 +304,10 @@ where
         lockfile_identity::check_execution_root(workspace.root(), runner)?;
     }
     let current_dir = workspace.root();
+    self_management::check_gate_release(&cli, current_dir)?;
+    if let Some(args) = cli.policy_init_args() {
+        return policy::run_policy_init(args, current_dir, stdout);
+    }
     let legacy_ioc = if authenticated_original_sources
         && matches!(
             &cli.command,
@@ -413,7 +430,9 @@ where
             stdout,
             stderr,
         ),
-        Command::Policy { command } => policy::run_policy(command, current_dir, stdout),
+        Command::Policy { .. } | Command::SelfManagement { .. } => {
+            unreachable!("repository setup commands dispatch before the general command match")
+        }
         Command::Ioc { .. } => unreachable!("IOC commands dispatch before workspace discovery"),
         Command::Tool { .. } => unreachable!("tool commands dispatch before workspace discovery"),
         Command::Toolchain { command } => {

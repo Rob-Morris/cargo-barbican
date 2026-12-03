@@ -14,9 +14,13 @@ and [notice custody](../dependency-reviews/2026-11-25-binary-distribution-notice
 1. Review the full diff, canonical gate and security findings. Keep both crate
    versions, lockfile workspace versions, canonical Summary/index, README/docs
    and generated template pins coherent. The setup action pins the already
-   reviewed bootstrap commit `fb138d380fd004be6fb1d93da5ceff2b540854cc`, avoiding
-   an impossible self-referential commit hash. Never substitute a moving branch.
-2. Before changing the emitted default, observe the inert hosted token fixture
+   reviewed receipt-capable bootstrap commit
+   `7d3cdd6217cda06d9551b78c319cb70b03a7eeee`. Cut the version commit on top of
+   that bootstrap commit and squash in the reviewed development changes. Push
+   the resulting candidate so GitHub can fetch the bootstrap during rehearsal.
+   The standalone docs, generated workflow and release check use the same
+   exact SHA. Review a replacement as a separate bootstrap source change.
+2. When changing the emitted download's token or permission contract, observe the inert hosted token fixture
    in ordinary public, fork PR, Dependabot PR and private-consumer contexts.
    Record actual actor/head-fork/visibility/run witnesses. Local personal auth,
    source review or mocks do not stand in for these observations.
@@ -49,8 +53,12 @@ and [notice custody](../dependency-reviews/2026-11-25-binary-distribution-notice
    The release contains exactly two raw target binaries, LICENSES and the
    generated provenance bundle. The service's immutable-release attestation
    binds all four assets; the bundle does not recursively attest itself.
-8. After publication, actual supported installer/action setup and installed-byte
-   adoption must pass with ordinary read-only tokens on all core native hosts.
+8. After publication, the pinned installer/action and the new release's
+   installed-byte adoption must pass with ordinary read-only tokens on all
+   core native hosts. The acceptance jobs check scoped PATH selection and
+   receipts. For the launch after v0.45.3 they prove the documented manual
+   bootstrap. Later releases exercise `self upgrade` from the published
+   predecessor and compare the activated executable to the standalone install.
    These are release-completion/adoption gates, not pre-publication evidence.
    Confirm exact public source/asset/provenance identities before calling the
    release complete. Existing consumer workflows/providers migrate deliberately.
@@ -71,11 +79,16 @@ sh scripts/check-release-rehearsal.sh "$candidate"
 
 The rehearsal shares the two production builders and the four native payload
 checks, including exact linkage, runtime and scanner-backed adoption. It also
-combines the two receipts to verify notice agreement. In parallel, it selects
-the current immutable stable public release once and checks its real signed
-installation on the same runner images. It records the GitHub CLI version and
+combines the two receipts to verify notice agreement. It selects the highest
+immutable stable public version below the candidate once for the matrix.
+It checks that predecessor's real signed installation on the same runner
+images. It records the GitHub CLI version and
 exercises the candidate installer, the exact pinned action and the action in
-the candidate checkout. The three installations must agree on executable bytes.
+the candidate checkout. The installations must agree on executable bytes and
+support their advertised receipt and PATH behaviour. Each native payload job
+also runs the exact candidate executable through a pin change to the signed
+predecessor in an isolated repository. This tests the candidate's embedded
+verifier and next-runner selection before signed candidate bytes exist.
 
 Use a fresh run close to tagging to catch runner image changes. The check
 requires the latest rehearsal for the exact commit to have completed

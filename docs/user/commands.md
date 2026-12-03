@@ -23,7 +23,7 @@ For exact parser rules and behaviour contracts, see
 | `cargo barbican resolve` | Base action | Generate `Cargo.lock` for current manifests under release-age policy. |
 | `cargo barbican update` | Base action | Update existing locked dependencies to exact versions. |
 | `cargo barbican assess` | Base assessment | Classify a dependency diff. |
-| `cargo barbican policy init` | Policy management | Create the explicit policy scaffold; `--toolchain` creates an absent exact pin. CI has separate legacy and [admission-bootstrap](ci.md#maintainer-dispatched-admission) routes. |
+| `cargo barbican self init` | Policy management | Create the explicit policy scaffold; `--toolchain` creates an absent exact pin. CI has separate legacy and [admission-bootstrap](ci.md#maintainer-dispatched-admission) routes. |
 | `cargo barbican inventory` | Base audit / gate | Report dependency inventory and reviewed-policy coverage; `--enforce` gates direct-dependency coverage. |
 | `cargo barbican pin list` / `pin show` | Diagnostics | Discover exact families, shared evidence scope and available parity. |
 | `cargo barbican pin add` | Policy management | Create one reviewed family or explicitly extend an existing family with --family. |
@@ -82,7 +82,7 @@ For exact parser rules and behaviour contracts, see
 Create the minimal policy scaffold:
 
 ```bash
-cargo barbican policy init --toolchain 1.95.0
+cargo barbican self init --toolchain 1.95.0
 ```
 
 Then follow [adoption.md](adoption.md) to manually review current
@@ -767,14 +767,33 @@ Policy modes:
 Use `--policy-mode elevated-risk` only for an explicit, reviewed invocation.
 It is not a permanent policy exception.
 
-### `cargo barbican policy init`
+### `cargo-barbican self status` and `self upgrade`
+
+`self status` reports the repo pin, running release, available installation
+evidence, and suggested adoption steps. It can be run from an independently
+trusted binary when pinned setup is blocked. It does not execute Cargo or
+the repo's check runner. For a job-local installation pass the absolute version
+directory with `self status --install-dir <directory>`. Use the actual local
+and CI runs to confirm wiring.
+
+`cargo-barbican self upgrade <version>` installs one exact verified release
+and atomically updates the current repo's pin. It uses the existing attested
+release installer and requires trusted GitHub CLI and read-only authentication.
+The next check runner activates the new pin on its scoped PATH. See the
+[shared local and CI setup](integration.md#pin-the-same-barbican-release-locally-and-in-ci).
+
+### `cargo barbican self init`
 
 Creates the explicit policy scaffold for adopting cargo-barbican.
 
 ```bash
-cargo-barbican [--repo ROOT] policy init [--toolchain <exact-channel>]
+cargo-barbican self init [--toolchain <exact-channel>]
   [--ci github] [--ci-bootstrap CONFIG.json] [--pre-commit-hook]
+  [--barbican-version <exact-version>]
 ```
+
+Run ordinary scaffolding from the target Cargo workspace. Admission CI
+scaffolding also accepts an explicit `--repo ROOT` with `--ci github`.
 
 The command creates missing files:
 
@@ -814,20 +833,20 @@ avoids selecting an unaccepted repository compiler.
 For repositories without toolchain admission enabled, the legacy route is:
 
 ```bash
-cargo barbican policy init --toolchain 1.95.0 --ci github
+cargo barbican self init --toolchain 1.95.0 --ci github
 ```
 
 This writes `.github/workflows/barbican.yml`: a fail-closed gate job on pull
-requests and pushes to `main` that installs tooling with `--locked`, pins
-third-party actions by commit SHA, and runs `gatehouse pre-release` plus
-`age-lock` and `assess` against the pull-request base. It installs Rust before
+requests and pushes to `main` that downloads the exact verified checker,
+installs scanner delegates with `--locked`, pins actions by commit SHA, and
+runs `gatehouse pre-release` plus `age-lock` and `assess` against the pull-request base. It installs Rust before
 the gate and therefore does not establish pre-execution toolchain admission.
 
 With `[toolchain].require_admission = true`, generation requires an admission
 scope and explicit trusted-input bootstrap configuration:
 
 ```sh
-cargo-barbican policy init --ci github --ci-bootstrap ci-bootstrap.json
+cargo-barbican self init --ci github --ci-bootstrap ci-bootstrap.json
 ```
 
 This writes the separate `.github/workflows/barbican-admission.yml` and resolves
@@ -1001,7 +1020,7 @@ The version may be omitted when the crate resolves to exactly one version in
 Fail-closed behaviour — the command exits `1` without mutating anything when:
 
 - the crate (or requested version) is not present in `Cargo.lock`
-- `reviewed-targets.toml` is absent (run `cargo barbican policy init` first)
+- `reviewed-targets.toml` is absent (run `cargo barbican self init` first)
 - the crate is already covered by an existing reviewed family
 - the scaffold family name or the review-record path already exists
 
@@ -1052,7 +1071,7 @@ Fail-closed behaviour — the command exits `1` without mutating anything on an
 invalid advisory id or `--review-by` date, a crate or version missing from
 `Cargo.lock`, a checksumless lockfile entry, an advisory already allowed by a
 reviewed family, a family-name or record-path collision, or when
-`reviewed-targets.toml` is absent (run `cargo barbican policy init` first).
+`reviewed-targets.toml` is absent (run `cargo barbican self init` first).
 
 The scaffold is not a completed review. The stub carries the
 `BARBICAN-REVIEW-PENDING` marker, and both `pin check` and `audit` reject the

@@ -43,6 +43,16 @@ the closed set of exact qualified macOS ARM64 Rustup builds; unqualified hosts, 
 and preferred encodings refuse. Broader metadata support is not a claim of
 native installation support. See [toolchain operation](../user/toolchains.md).
 
+## Barbican release selection
+
+The opted-in repository pin selects an exact Barbican release. The verified
+installer retains the executable digest and release identity in a protected
+version directory. Trusted setup verifies those installed bytes before
+adding that version to a check runner's PATH. The repository pin is the
+only active-version selection. Upgrades install first and publish the
+new pin atomically. An independently controlled candidate gate obtains its
+effective pin and dispatch authority from reviewed inputs.
+
 ## Goals
 
 1. Be the single, portable source of truth for Rust supply-chain policy — one dependency-intake gate that many repos install, pin, and enforce consistently.

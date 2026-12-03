@@ -114,7 +114,7 @@ current implemented surface is:
 - Direct trusted `cargo-barbican toolchain review`, `accept`, `install`,
   `adopt`, `installation-check`, `admission-check`, `activate` and
   `trust show` / `refresh` / `approve`
-- `cargo barbican policy init`
+- `cargo barbican self init`
 - `cargo barbican inventory`
 - `cargo barbican pin list`
 - `cargo barbican pin show`
@@ -164,7 +164,7 @@ The current intake layer now includes the first pre-add deep-review slice:
 - `cargo barbican gatehouse pre-release` composes exact Rust toolchain
   conformance, the blocking direct-dependency inventory floor, blocking audit,
   and blocking verify as the blessed whole-repo release gate
-- `cargo barbican policy init` exists as the deterministic policy scaffold
+- `cargo barbican self init` exists as the deterministic policy scaffold
   command for consumer adoption; it creates a missing `rust-toolchain.toml`
   only from an explicit exact `--toolchain` choice, reports its generated
   rustup `minimal` profile, creates the other missing policy files, and does

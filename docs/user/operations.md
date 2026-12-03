@@ -283,14 +283,19 @@ family without either replacing it or consciously stepping back from the
 
 ## Upgrading Cargo-Barbican Itself
 
-cargo-barbican is itself a pinned, reviewed tool in the consumer repo. When a
-new version ships:
+Repositories that opt in with a checked-in `barbican-version` pin can upgrade
+their checker using `cargo-barbican self upgrade <version>` from an already
+trusted executable. Review the [changelog](../CHANGELOG.md) for the requested
+version first.
 
-1. **Review, then reinstall pinned.** Check
-   [docs/CHANGELOG.md](../CHANGELOG.md) in the cargo-barbican repo for what
-   changed, then reinstall with the same pinned `--locked` install used at
-   adoption (see [integration.md](integration.md#consumer-flow)), and update
-   the tool-install review record to cite the new version.
+1. **Install and select.** Upgrade installs the exact verified release before
+   publishing the new pin. The next check runner activates that version using
+   the [scoped PATH setup](integration.md#pin-the-same-barbican-release-locally-and-in-ci).
+   An unsuccessful install leaves the prior pin selected. Keep the previous
+   verified installation if you need to restore the corresponding reviewed pin.
+   For an unpinned repo or a checker that predates `self upgrade`, use the
+   [verified explicit install route](verified-releases.md#upgrading-from-an-older-release)
+   and update the version in the local and CI integration together.
 2. **Re-sync templates.** Template files carry a `Synced from cargo-barbican
    vX.Y.Z` header. Re-copy the templates from the new version, review the
    diff against your local policy files, and apply what belongs. There is no

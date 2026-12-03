@@ -7,7 +7,7 @@ mod admission_ci;
 
 use barbican::{BarbicanConfig, ExactRustToolchainChannel, parse_reviewed_targets_toml};
 
-use crate::cli::{CiSystem, PolicyCommand, REVIEWED_TARGETS_CONFIG_FILE};
+use crate::cli::{CiSystem, PolicyInitArgs, REVIEWED_TARGETS_CONFIG_FILE};
 
 use super::scaffold_fs::{
     ScaffoldState, confined_scaffold_state, create_dir_all, create_scaffold_file, write_new_file,
@@ -47,11 +47,11 @@ fn versioned_guide(version: &str, path: &str) -> String {
 const GITHUB_WORKFLOW_PATH: &str = ".github/workflows/barbican.yml";
 
 /// The ready-to-run GitHub Actions enforcement gate emitted by
-/// `policy init --ci github`. Kept as a plain string literal (not `format!`)
+/// `self init --ci github`. Kept as a plain string literal (not `format!`)
 /// so the workflow's own `${{ ... }}` expressions pass through verbatim rather
 /// than colliding with Rust's format braces. Third-party actions are pinned by
 /// full commit SHA to match the repo's own dogfooded `ci.yml`.
-const GITHUB_CI_WORKFLOW: &str = r#"# Synced from cargo-barbican v0.45.3
+const GITHUB_CI_WORKFLOW: &str = r#"# Synced from cargo-barbican v0.46.0
 #
 # cargo-barbican CI enforcement gate.
 #
@@ -96,9 +96,9 @@ jobs:
           persist-credentials: false
       - id: barbican
         name: Set up the exact verified Barbican release
-        uses: Rob-Morris/cargo-barbican@fb138d380fd004be6fb1d93da5ceff2b540854cc
+        uses: Rob-Morris/cargo-barbican@7d3cdd6217cda06d9551b78c319cb70b03a7eeee
         with:
-          version: 0.45.3
+          version: 0.46.0
       - id: toolchain
         name: Install the pinned Rust toolchain
         # Reads rust-toolchain.toml; pin your toolchain there for reproducible gates.
@@ -242,41 +242,101 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
 "#;
 
-pub(super) fn run_policy(
-    command: PolicyCommand,
-    current_dir: &Path,
-    stdout: &mut dyn Write,
-) -> Result<ExitCode, CommandError> {
-    match command {
-        PolicyCommand::Init {
-            toolchain,
-            ci,
-            ci_bootstrap,
-            pre_commit_hook,
-        } => run_policy_init(
-            toolchain.as_ref(),
-            ci,
-            ci_bootstrap.as_deref(),
-            pre_commit_hook,
-            current_dir,
-            stdout,
-        ),
-    }
+fn pinned_ci_workflow() -> String {
+    const READ_PIN: &str = r#"      - id: barbican_pin
+        name: Read the exact Barbican release pin
+        shell: bash
+        run: |
+          if [[ ! -f barbican-version || -L barbican-version ]]; then
+            echo 'A regular barbican-version file is required' >&2
+            exit 1
+          fi
+          test "$(stat -c %h barbican-version)" -eq 1
+          test "$(wc -c < barbican-version)" -le 65
+          version=$(cat barbican-version)
+          [[ "$version" =~ ^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$ ]]
+          printf '%s\n' "$version" | cmp -s - barbican-version
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+"#;
+    let workflow = GITHUB_CI_WORKFLOW.replacen(
+        "      - id: barbican\n",
+        &format!("{READ_PIN}      - id: barbican\n"),
+        1,
+    );
+    let (before, version_and_after) = workflow
+        .split_once("          version: ")
+        .expect("setup version input");
+    let (_, after) = version_and_after
+        .split_once('\n')
+        .expect("setup version line");
+    format!("{before}          version: ${{{{ steps.barbican_pin.outputs.version }}}}\n{after}")
+        .replace(
+            r#"run: '"$BARBICAN" "#,
+            r#"run: 'export PATH="${BARBICAN%/*}:$PATH"; test "$(command -v cargo-barbican)" = "$BARBICAN" && cargo-barbican "#,
+        )
 }
 
-fn run_policy_init(
-    requested_toolchain: Option<&ExactRustToolchainChannel>,
-    ci: Option<CiSystem>,
-    ci_bootstrap: Option<&Path>,
-    pre_commit_hook: bool,
+fn pinned_admission_ci(workflow: &str) -> String {
+    const VERIFY: &str = r#"      - id: verify_barbican_pin
+        name: Bind the independently provisioned Barbican to the approved release
+        run: |
+          installer="$GITHUB_WORKSPACE/provider/vendor/install-barbican.sh"
+          test -f "$installer"
+          test ! -L "$GITHUB_WORKSPACE/provider/vendor"
+          test ! -L "$installer"
+          version=$(PATH=/usr/bin:/bin /bin/sh "$installer" --read-pin "$GITHUB_WORKSPACE/approved/barbican-version")
+          bin=$(PATH=/usr/bin:/bin /bin/sh "$installer" --check-installed --version "$version" --install-dir "$BARBICAN_TOOLS/barbican")
+          test "$bin" = "$BARBICAN_TOOLS/barbican/bin"
+"#;
+    let workflow = workflow
+        .replacen(
+            "      - id: candidate_checkout\n",
+            &format!("{VERIFY}      - id: candidate_checkout\n"),
+            1,
+        )
+        .replace(
+            r#""$BARBICAN_TOOLS/bin/cargo-barbican""#,
+            r#""$BARBICAN_TOOLS/barbican/bin/cargo-barbican""#,
+        );
+    let mut pinned = String::new();
+    for line in workflow.lines() {
+        if line.contains(r#""$BARBICAN_TOOLS/barbican/bin/cargo-barbican""#)
+            && [
+                " gatehouse pre-release",
+                " toolchain check",
+                " age-lock ",
+                " assess ",
+            ]
+            .iter()
+            .any(|command| line.contains(command))
+        {
+            pinned.push_str(&line.replacen(
+                r#""$BARBICAN_TOOLS/barbican/bin/cargo-barbican" "#,
+                r#""$BARBICAN_TOOLS/barbican/bin/cargo-barbican" --approved-barbican-pin "$GITHUB_WORKSPACE/approved/barbican-version" "#,
+                1,
+            ));
+        } else {
+            pinned.push_str(line);
+        }
+        pinned.push('\n');
+    }
+    pinned
+}
+
+pub(super) fn run_policy_init(
+    args: &PolicyInitArgs,
     current_dir: &Path,
     stdout: &mut dyn Write,
 ) -> Result<ExitCode, CommandError> {
+    let requested_toolchain = args.toolchain.as_ref();
+    let ci_bootstrap = args.ci_bootstrap.as_deref();
     let mut report = InitReport::default();
 
     let config_path = Path::new("barbican.toml");
     let config_ok = ensure_config(current_dir, config_path, &mut report)?;
     let toolchain_ok = ensure_toolchain_pin(current_dir, requested_toolchain, &mut report)?;
+    let barbican_pin =
+        ensure_barbican_pin(current_dir, args.barbican_version.as_deref(), &mut report)?;
 
     if config_ok {
         ensure_file(
@@ -308,11 +368,33 @@ fn run_policy_init(
         }
     }
 
-    if pre_commit_hook {
+    if args.pre_commit_hook && barbican_pin.is_err() {
+        report.blocked(
+            Path::new(PRE_COMMIT_HOOK_PATH),
+            "requires a valid Barbican release pin",
+        );
+    } else if args.pre_commit_hook {
+        let pinned_hook;
+        let hook = if matches!(barbican_pin, Ok(true)) {
+            pinned_hook = DEFAULT_PRE_COMMIT_HOOK.replace(
+                "\nset -eu\n",
+                r#"
+set -eu
+: "${BARBICAN_INSTALLER:?set to your independently reviewed installer}"
+case "$BARBICAN_INSTALLER" in /*) ;; *) echo 'use an absolute reviewed installer path' >&2; exit 1 ;; esac
+barbican_bin=$(PATH=/usr/bin:/bin /bin/sh "$BARBICAN_INSTALLER" --bin-dir barbican-version "${BARBICAN_INSTALL_ROOT:-$HOME/.local/barbican}")
+export PATH="$barbican_bin:$PATH"
+test "$(command -v cargo-barbican)" = "$barbican_bin/cargo-barbican"
+"#,
+            ).replace("\ncargo barbican ", "\ncargo-barbican ");
+            &pinned_hook
+        } else {
+            DEFAULT_PRE_COMMIT_HOOK
+        };
         ensure_copied_file(
             current_dir,
             Path::new(PRE_COMMIT_HOOK_PATH),
-            DEFAULT_PRE_COMMIT_HOOK,
+            hook,
             &mut report,
         )?;
     }
@@ -327,7 +409,7 @@ fn run_policy_init(
         .as_ref()
         .is_some_and(|config| config.toolchain.require_admission);
     let mut existing_workflow = None;
-    if ci.is_some() {
+    if args.ci.is_some() {
         let path = Path::new(if admission_enabled || ci_bootstrap.is_some() {
             admission_ci::WORKFLOW_PATH
         } else {
@@ -335,6 +417,8 @@ fn run_policy_init(
         });
         let workflow = if !toolchain_ok {
             Err(format!("requires a valid exact {RUST_TOOLCHAIN_TOML} pin"))
+        } else if barbican_pin.is_err() {
+            Err("requires a valid Barbican release pin".into())
         } else if !config_ok {
             Err("requires valid barbican.toml before selecting legacy or admission CI".into())
         } else if admission_enabled
@@ -349,13 +433,23 @@ fn run_policy_init(
             barbican::rust_distribution::parse_repository_selection(&pin, "aarch64-apple-darwin", barbican::rust_distribution::Encoding::Xz)
                 .map_err(|error| format!("admission CI requires a supported exact-stable selection: {error}"))
                 .and_then(|_| match ci_bootstrap {
-                    Some(config) => admission_ci::render(&current_dir.join(config)),
+                    Some(config) => admission_ci::render(&current_dir.join(config)).map(|workflow| {
+                        if matches!(barbican_pin, Ok(true)) {
+                            pinned_admission_ci(&workflow)
+                        } else {
+                            workflow
+                        }
+                    }),
                     None => Err("admission is enabled; supply --ci-bootstrap <config.json> with independently trusted provider and approved review revisions; see docs/user/ci.md#maintainer-dispatched-admission".into()),
                 })
         } else if ci_bootstrap.is_some() {
             Err("--ci-bootstrap requires explicit [toolchain].require_admission = true and an admission scope".into())
         } else {
-            Ok(GITHUB_CI_WORKFLOW.to_owned())
+            Ok(if matches!(barbican_pin, Ok(true)) {
+                pinned_ci_workflow()
+            } else {
+                GITHUB_CI_WORKFLOW.to_owned()
+            })
         };
         match workflow {
             Ok(workflow) => {
@@ -367,13 +461,46 @@ fn run_policy_init(
         }
     }
 
-    report.render(ci, pre_commit_hook, admission_enabled, stdout)?;
+    report.render(args.ci, args.pre_commit_hook, admission_enabled, stdout)?;
 
     if let Some((path, workflow)) = existing_workflow {
         writeln!(stdout, "\nThe {} workflow was not written because a file already exists there. Its intended contents are:\n\n{workflow}", path.display()).map_err(CommandError::Io)?;
     }
 
     Ok(exit_code_from_policy_failures(report.has_blocked()))
+}
+
+fn ensure_barbican_pin(
+    root: &Path,
+    requested: Option<&str>,
+    report: &mut InitReport,
+) -> Result<Result<bool, ()>, CommandError> {
+    let path = Path::new(super::self_management::PIN_FILE);
+    match super::self_management::read_pin(&root.join(path)) {
+        Ok(Some(existing)) if requested.is_some_and(|requested| requested != existing) => {
+            report.blocked(
+                path,
+                format!("already pins {existing}; use cargo-barbican self upgrade"),
+            );
+            Ok(Err(()))
+        }
+        Ok(Some(_)) => {
+            report.already_present(path);
+            Ok(Ok(true))
+        }
+        Ok(None) => match requested {
+            None => Ok(Ok(false)),
+            Some(version) => {
+                create_scaffold_file(root, path, &format!("{version}\n"))?;
+                report.created_with_detail(path, format!("exact Barbican release {version}"));
+                Ok(Ok(true))
+            }
+        },
+        Err(error) => {
+            report.blocked(path, error.to_string());
+            Ok(Err(()))
+        }
+    }
 }
 
 fn ensure_toolchain_pin(
@@ -678,7 +805,7 @@ impl InitReport {
         if self.has_blocked() {
             writeln!(
                 stdout,
-                "\nResolve the blocked scaffold item(s), then rerun `cargo barbican policy init`."
+                "\nResolve the blocked scaffold item(s), then rerun `cargo barbican self init`."
             )
             .map_err(CommandError::Io)?;
         } else if admission_enabled {
@@ -690,7 +817,7 @@ impl InitReport {
                     "- Review {GITHUB_WORKFLOW_PATH}, then configure required CI checks and branch protection; review policy/workflow changes."
                 ),
                 None => {
-                    "- Add a CI enforcement gate: rerun with `cargo barbican policy init --ci github` to emit .github/workflows/barbican.yml.".to_owned()
+                    "- Add a CI enforcement gate: rerun with `cargo barbican self init --ci github` to emit .github/workflows/barbican.yml.".to_owned()
                 }
             };
             writeln!(
@@ -796,10 +923,10 @@ mod tests {
         );
         assert!(!GITHUB_CI_WORKFLOW.contains("cargo barbican inventory --enforce"));
         assert!(GITHUB_CI_WORKFLOW.contains("cargo install --locked"));
-        assert!(GITHUB_CI_WORKFLOW.contains("version: 0.45.3"));
+        assert!(GITHUB_CI_WORKFLOW.contains("version: 0.46.0"));
         assert!(
             GITHUB_CI_WORKFLOW
-                .contains("Rob-Morris/cargo-barbican@fb138d380fd004be6fb1d93da5ceff2b540854cc")
+                .contains("Rob-Morris/cargo-barbican@7d3cdd6217cda06d9551b78c319cb70b03a7eeee")
         );
         assert!(!GITHUB_CI_WORKFLOW.contains("cargo install --locked --git"));
         assert!(GITHUB_CI_WORKFLOW.contains("cargo-deny@0.19.6"));

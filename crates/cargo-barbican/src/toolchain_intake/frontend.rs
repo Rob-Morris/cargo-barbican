@@ -27,14 +27,11 @@ pub(crate) fn is_static(cli: &Cli) -> bool {
 }
 
 pub(crate) fn policy_init_root(cli: &Cli, current: &Path) -> Result<Option<PathBuf>> {
-    let Command::Policy {
-        command:
-            crate::cli::PolicyCommand::Init {
-                ci: Some(_),
-                ci_bootstrap,
-                ..
-            },
-    } = &cli.command
+    let Some(crate::cli::PolicyInitArgs {
+        ci: Some(_),
+        ci_bootstrap,
+        ..
+    }) = cli.policy_init_args()
     else {
         return Ok(None);
     };

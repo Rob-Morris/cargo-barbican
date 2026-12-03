@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded release payload/notice protocol; never an installer verification bypass."""
+"""Release predecessor selection and bounded payload and notice checks."""
 import argparse
 import hashlib
 import json
@@ -41,6 +41,23 @@ def names(version):
     require(VERSION.fullmatch(version), 'canonical N.N.N version required')
     prefix = f'cargo-barbican-v{version}-'
     return [prefix + t for t in TARGETS] + [prefix + 'LICENSES.txt', prefix + 'provenance.sigstore.jsonl']
+
+
+def previous_version(pages, version):
+    require(VERSION.fullmatch(version), 'canonical N.N.N version required')
+    current = tuple(map(int, version.split('.')))
+    previous = []
+    for page in pages:
+        for release in page:
+            tag = release['tag_name']
+            match = VERSION.fullmatch(tag[1:]) if tag.startswith('v') else None
+            if (match and release.get('immutable') is True and
+                    release.get('draft') is False and release.get('prerelease') is False):
+                predecessor = tuple(map(int, match.groups()))
+                if predecessor < current:
+                    previous.append(predecessor)
+    require(previous, f'no immutable stable public predecessor for v{version}')
+    return '.'.join(map(str, max(previous)))
 
 
 def identity(source, run_id):
@@ -235,6 +252,8 @@ def main():
     notice = commands.add_parser('notices')
     notice.add_argument('--metadata', type=Path, required=True)
     notice.add_argument('--output', type=Path, required=True)
+    previous = commands.add_parser('previous')
+    previous.add_argument('--version', required=True)
     for command in ('capture', 'check', 'combine', 'smoke', 'seal', 'check-sealed'):
         sub = commands.add_parser(command)
         sub.add_argument('--version', required=True)
@@ -251,6 +270,10 @@ def main():
     args = parser.parse_args()
     if args.command == 'notices':
         notice_bundle(args.metadata, args.output)
+    elif args.command == 'previous':
+        pages = run('gh', 'api', '--hostname', 'github.com', '--paginate', '--slurp',
+                    f'repos/{REPOSITORY}/releases?per_page=100')
+        print(previous_version(json.loads(pages), args.version))
     elif args.command == 'capture':
         capture(args.directory, args.binary, args.notices, args.version, args.source, args.run_id, args.target)
     elif args.command == 'combine':

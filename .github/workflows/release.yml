@@ -23,6 +23,7 @@ jobs:
     outputs:
       version: ${{ steps.identity.outputs.version }}
       source: ${{ steps.identity.outputs.source }}
+      predecessor: ${{ steps.predecessor.outputs.version }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -35,6 +36,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: sh scripts/check-release-rehearsal.sh "$GITHUB_SHA"
+      - name: Select the immutable public predecessor before publishing
+        id: predecessor
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.identity.outputs.version }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -I -B scripts/release_protocol.py previous --version "$RELEASE_VERSION")
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
 
   verify:
     needs: preflight
@@ -170,6 +180,15 @@ jobs:
           version: ${{ needs.preflight.outputs.version }}
       - run: sh scripts/check_vendored_source.sh
       - run: rustup toolchain install
+      - name: Prove the published release transition and next-runner selection
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_EXECUTABLE: ${{ steps.install.outputs.executable }}
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+          PREDECESSOR: ${{ needs.preflight.outputs.predecessor }}
+        run: |
+          sh scripts/check-release-transition.sh published \
+            "$VERIFIED_EXECUTABLE" "$RELEASE_VERSION" "$PREDECESSOR"
       - name: Provision independently reviewed scanner
         run: cargo install --locked --root "$RUNNER_TEMP/barbican-public-scanner" cargo-deny@0.19.6
       - name: Real adoption with the supported verified installed executable

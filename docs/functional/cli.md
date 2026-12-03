@@ -513,6 +513,31 @@ refuse with command-local `umask 022` guidance, without changing the umask,
 repairing payload modes or changing a default. Existing-slot verification does
 not require this creation-mode preflight.
 
+## Repository integration and the Barbican release pin
+
+`self init --barbican-version <N.N.N>` creates a missing `barbican-version`
+file. Existing pin conflicts block scaffolding that consumes the pin. The
+exact stable version is a single ASCII line with a trailing LF. A shipped
+`policy init` invocation continues to use the same scaffolding implementation.
+
+`self status` uses a filesystem-only repository root and reports installation,
+version and integration evidence. Explicit violations make its status nonzero.
+Optional capabilities and unresolved custom runner wiring are informational.
+
+`self upgrade <N.N.N>` installs and verifies the requested exact release
+through the attested installer, then atomically changes the existing repository
+pin. Installation and pin publication coordinate across cooperating writers.
+Subsequent runner setup chooses the pin's version directory. Release
+activation is scoped to the runner's environment.
+
+Repository gates diagnose a mismatch with the opted-in pin. A trusted
+controller may supply an absolute `--approved-barbican-pin` outside the
+candidate checkout as the effective release. That option takes its authority
+from the independent controller. Suggested changes in candidate policy do
+not change the effective pin. Help, version, status and upgrade remain
+available for recovery.
+
+
 ## Subcommands
 
 ```text
@@ -796,7 +821,8 @@ cargo barbican gatehouse candidate [--preserve-sandbox] <crate@version>
     manual inspection and prints the sandbox path. Any failed required evidence
     step returns exit 1 after rendering the failure in the dossier.
 
-cargo barbican policy init [--toolchain <exact-channel>] [--ci <system>]
+cargo barbican self init [--toolchain <exact-channel>] [--ci <system>]
+  [--barbican-version <exact-version>]
     [--ci-bootstrap CONFIG.json] [--pre-commit-hook]
     Create the explicit policy scaffold for adopting cargo-barbican in a repo.
     It creates missing:
@@ -825,10 +851,10 @@ cargo barbican policy init [--toolchain <exact-channel>] [--ci <system>]
     followed or overwritten.
     `--ci <system>` additionally emits a CI workflow. The only supported value
     is `github`. Without toolchain admission enabled, it writes
-    `.github/workflows/barbican.yml`: a workflow that installs cargo-barbican,
-    cargo-deny, and cargo-audit with `--locked`, pins its third-party actions
-    by full commit SHA, fetches the locked dependency graph for every target
-    platform (`cargo fetch --locked` with no `--target`, because the gate
+    `.github/workflows/barbican.yml`: a workflow that downloads the exact
+    verified Barbican release, installs cargo-deny and cargo-audit with
+    `--locked`, pins its actions by full commit SHA, fetches the locked
+    dependency graph for every target platform (`cargo fetch --locked` with no `--target`, because the gate
     resolves frozen cross-platform cargo metadata and would otherwise fail on
     a runner cache missing other platforms' crates), and runs the gate —
     `cargo barbican gatehouse pre-release`, plus `cargo barbican age-lock` and

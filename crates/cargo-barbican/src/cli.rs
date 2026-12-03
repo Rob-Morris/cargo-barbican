@@ -25,7 +25,7 @@ pub struct Cli {
     #[arg(
         long,
         global = true,
-        help = "Explicit filesystem-only governance root for IOC policy, tool/toolchain admission and opted-in gates"
+        help = "Explicit governance root for self status/upgrade, admission scaffolding, IOC policy, tool/toolchain admission and opted-in gates"
     )]
     pub(crate) repo: Option<PathBuf>,
     #[arg(
@@ -40,6 +40,12 @@ pub struct Cli {
         help = "Explicit disposable verified-source and tool/toolchain download cache directory"
     )]
     pub(crate) cache_dir: Option<PathBuf>,
+    #[arg(
+        long,
+        global = true,
+        help = "Absolute reviewed Barbican version file supplied by the trusted gate runner"
+    )]
+    pub(crate) approved_barbican_pin: Option<PathBuf>,
     #[command(subcommand)]
     pub(crate) command: Command,
 }
@@ -210,15 +216,14 @@ pub(crate) enum Command {
         command: GatehouseCommand,
     },
     #[command(
-        about = "Manage the explicit policy scaffold",
-        long_about = "policy manages the explicit on-disk policy scaffold a repo adopts \
-            cargo-barbican with. Its one subcommand, init, creates any missing barbican.toml, \
-            deny.toml, reviewed-targets.toml, and docs/dependency-reviews/ files — and, with an \
-            explicit --toolchain pin, rust-toolchain.toml — and, with \
-            --ci, a CI workflow appropriate to the configured admission mode — while preserving whatever is already \
-            present. It scaffolds structure only: it does not review, certify, or enforce any \
-            dependency. Run it once when first adopting cargo-barbican in a repo."
+        name = "self",
+        about = "Set up, inspect and upgrade Barbican for this repository"
     )]
+    SelfManagement {
+        #[command(subcommand)]
+        command: SelfCommand,
+    },
+    #[command(about = "Compatibility entry point for self init")]
     Policy {
         #[command(subcommand)]
         command: PolicyCommand,
@@ -643,47 +648,74 @@ pub(crate) enum GatehouseCommand {
 }
 
 #[derive(Debug, Subcommand)]
-pub(crate) enum PolicyCommand {
-    #[command(
-        about = "Create the explicit policy scaffold for adoption",
-        long_about = "Creates missing barbican.toml, deny.toml, reviewed-targets.toml, and \
-            docs/dependency-reviews/ files, preserving existing regular files and validating \
-            existing barbican.toml and rust-toolchain.toml policy. An absent toolchain file is \
-            created only from an explicit exact --toolchain value. Does not review or certify \
-            existing dependencies. With \
-            --ci, also emits a CI workflow, failing closed rather than \
-            overwriting an existing workflow file. With --pre-commit-hook, copies a disabled \
-            advisory hook to .barbican/hooks/pre-commit; review and explicitly activate it. \
-            Admission-enabled repositories require --ci-bootstrap with independently trusted \
-            provider and approved-review revisions for a maintainer-dispatched workflow. \
-            See the version-matched adoption and manual hook guides printed by init."
-    )]
-    Init {
+pub(crate) enum SelfCommand {
+    #[command(about = "Scaffold Barbican for this repository")]
+    Init(PolicyInitArgs),
+    #[command(about = "Report this repository's Barbican setup and release selection")]
+    Status {
         #[arg(
             long,
-            value_name = "EXACT_CHANNEL",
-            help = "Create a missing rust-toolchain.toml from an explicit exact release such as 1.95.0 or dated nightly"
+            value_name = "DIRECTORY",
+            help = "Inspect an explicit trusted version installation, such as the CI setup output"
         )]
-        toolchain: Option<ExactRustToolchainChannel>,
-        #[arg(
-            long,
-            value_enum,
-            help = "Also emit a CI enforcement workflow that runs the gate (fails closed if the workflow file already exists)"
-        )]
-        ci: Option<CiSystem>,
-        #[arg(
-            long,
-            value_name = "CONFIG",
-            requires = "ci",
-            help = "Generate a maintainer-dispatched admission workflow from explicit trusted bootstrap inputs"
-        )]
-        ci_bootstrap: Option<PathBuf>,
-        #[arg(
-            long,
-            help = "Copy an optional non-executable hook to .barbican/hooks/pre-commit (requires explicit activation)"
-        )]
-        pre_commit_hook: bool,
+        install_dir: Option<PathBuf>,
     },
+    #[command(about = "Install a verified Barbican release and pin this repository to it")]
+    Upgrade {
+        #[arg(value_name = "VERSION", value_parser = crate::commands::parse_barbican_version)]
+        version: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum PolicyCommand {
+    #[command(about = "Scaffold Barbican for this repository (see self init)")]
+    Init(PolicyInitArgs),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct PolicyInitArgs {
+    #[arg(
+        long,
+        value_name = "EXACT_CHANNEL",
+        help = "Create a missing exact Rust toolchain pin"
+    )]
+    pub toolchain: Option<ExactRustToolchainChannel>,
+    #[arg(
+        long,
+        value_enum,
+        help = "Generate a CI workflow without replacing an existing file"
+    )]
+    pub ci: Option<CiSystem>,
+    #[arg(
+        long,
+        value_name = "CONFIG",
+        requires = "ci",
+        help = "Use reviewed provider and approval inputs for admission CI"
+    )]
+    pub ci_bootstrap: Option<PathBuf>,
+    #[arg(
+        long,
+        help = "Copy a disabled pre-commit hook for deliberate activation"
+    )]
+    pub pre_commit_hook: bool,
+    #[arg(long, value_name = "VERSION", value_parser = crate::commands::parse_barbican_version,
+        help = "Create a repository pin for an explicitly selected Barbican release")]
+    pub barbican_version: Option<String>,
+}
+
+impl Cli {
+    pub(crate) fn policy_init_args(&self) -> Option<&PolicyInitArgs> {
+        match &self.command {
+            Command::SelfManagement {
+                command: SelfCommand::Init(args),
+            }
+            | Command::Policy {
+                command: PolicyCommand::Init(args),
+            } => Some(args),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

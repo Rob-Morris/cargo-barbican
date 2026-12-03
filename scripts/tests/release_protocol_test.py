@@ -315,6 +315,22 @@ class RehearsalEvidenceTests(unittest.TestCase):
                         self.assertIn('/actions/runs/123', result.stdout)
 
 
+class PublicPredecessorTests(unittest.TestCase):
+    def test_selects_the_highest_immutable_stable_version_strictly_below_candidate(self):
+        def release(tag, **changes):
+            return dict(dict(tag_name=tag, immutable=True, draft=False, prerelease=False), **changes)
+
+        pages = [
+            [release('v1.2.0'), release('v1.11.0', immutable=False), release('v4.0.0'),
+             release('v1.17.0', draft=True)],
+            [release('v1.10.0'), release('v1.20.0'), release('v1.19.0', prerelease=True),
+             release('v1.018.0')],
+        ]
+        self.assertEqual(protocol.previous_version(pages, '1.20.0'), '1.10.0')
+        with self.assertRaisesRegex(ValueError, 'no immutable stable public predecessor'):
+            protocol.previous_version(pages, '1.2.0')
+
+
 class DocVersionTests(unittest.TestCase):
     def test_active_action_and_release_pins_are_checked_in_both_snapshots(self):
         with tempfile.TemporaryDirectory(prefix='barbican-release-doc-versions-') as temporary:
@@ -322,7 +338,8 @@ class DocVersionTests(unittest.TestCase):
             for name in ['README.md', 'rust-toolchain.toml', '.github/actions/check-release-install/action.yml',
                          'crates/barbican/Cargo.toml',
                          'crates/cargo-barbican/Cargo.toml', 'docs/user/integration.md',
-                         'docs/user/ci.md', 'crates/cargo-barbican/src/commands/policy.rs']:
+                         'docs/user/ci.md', 'docs/user/verified-releases.md',
+                         'crates/cargo-barbican/src/commands/policy.rs']:
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(REPO / name, path)
@@ -352,8 +369,28 @@ class DocVersionTests(unittest.TestCase):
             self.assertEqual(check('--worktree'), 0)
             self.assertNotEqual(check('--staged'), 0)
             git('add', '.')
-            path.write_text(original.replace('uses: Rob-Morris/cargo-barbican@fb138d380fd004be6fb1d93da5ceff2b540854cc',
-                                             'uses: Rob-Morris/cargo-barbican@main', 1))
+            path.write_text(re.sub(r'uses: Rob-Morris/cargo-barbican@[0-9a-f]{40}',
+                                   'uses: Rob-Morris/cargo-barbican@main', original, count=1))
+            self.assertNotEqual(check('--worktree'), 0)
+            path.write_text(original)
+            guide = root / 'docs/user/verified-releases.md'
+            guide.write_text(re.sub(r'(install-barbican\.sh\?ref=)[0-9a-f]{40}', r'\g<1>main',
+                                    guide.read_text(), count=1))
+            self.assertNotEqual(check('--worktree'), 0)
+            git('add', '.')
+            self.assertNotEqual(check('--staged'), 0)
+            guide.write_text(re.sub(r'^version=[0-9.]+$', 'version=0.1.0',
+                                    (REPO / 'docs/user/verified-releases.md').read_text(),
+                                    count=1, flags=re.MULTILINE))
+            self.assertNotEqual(check('--worktree'), 0)
+            guide.write_text((REPO / 'docs/user/verified-releases.md').read_text())
+            ci = root / 'docs/user/ci.md'
+            original_ci = ci.read_text()
+            ci.write_text(re.sub(r'uses: Rob-Morris/cargo-barbican@[0-9a-f]{40}',
+                                 'uses: Rob-Morris/cargo-barbican@main', original_ci, count=1))
+            self.assertNotEqual(check('--worktree'), 0)
+            ci.write_text(re.sub(r'version: [0-9]+\.[0-9]+\.[0-9]+',
+                                 'version: 0.1.0', original_ci, count=1))
             self.assertNotEqual(check('--worktree'), 0)
 
 
