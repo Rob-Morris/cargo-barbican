@@ -2,8 +2,11 @@ name: Set up verified Barbican
 description: Install an exact attested Barbican release without compiling it
 inputs:
   version:
-    description: Exact stable release, N.N.N (required; no floating default)
-    required: true
+    description: Exact stable release, N.N.N
+    required: false
+  version-file:
+    description: Select the canonical barbican-version file at the checkout root
+    required: false
 outputs:
   executable:
     description: Exact verified cargo-barbican executable
@@ -19,6 +22,7 @@ runs:
       shell: bash
       env:
         BARBICAN_VERSION: ${{ inputs.version }}
+        BARBICAN_VERSION_FILE: ${{ inputs.version-file }}
         BARBICAN_ACTION_PATH: ${{ github.action_path }}
         BARBICAN_SERVER_URL: ${{ github.server_url }}
         GH_TOKEN: ${{ github.token }}
@@ -26,6 +30,16 @@ runs:
         set -euo pipefail
         if [ "$BARBICAN_SERVER_URL" != https://github.com ] || [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then
           echo 'Barbican setup supports GitHub.com hosted runners only' >&2
+          exit 2
+        fi
+        if [[ -n "$BARBICAN_VERSION_FILE" ]]; then
+          if [[ -n "$BARBICAN_VERSION" || "$BARBICAN_VERSION_FILE" != barbican-version ]]; then
+            echo 'Select exactly one of version or version-file (barbican-version).' >&2
+            exit 2
+          fi
+          BARBICAN_VERSION=$(sh "$BARBICAN_ACTION_PATH/scripts/install-barbican.sh" --read-pin "$GITHUB_WORKSPACE/barbican-version")
+        elif [[ -z "$BARBICAN_VERSION" ]]; then
+          echo 'Select version or version-file (barbican-version).' >&2
           exit 2
         fi
         umask 077

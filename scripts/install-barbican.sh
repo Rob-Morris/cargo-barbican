@@ -11,6 +11,9 @@ Usage: install-barbican.sh --version N.N.N --install-dir DIR
        install-barbican.sh --bin-dir PIN-FILE INSTALL-ROOT
        install-barbican.sh --check-installed --version N.N.N --install-dir DIR
 
+Online install and --check-installed optionally accept all three reviewed values:
+  --source COMMIT --asset-sha256 HOST_BINARY_DIGEST --licenses-sha256 NOTICE_DIGEST
+
 Install an exact verified GitHub.com Barbican release into DIR/bin, retaining
 DIR/LICENSES.txt. DIR is an owned version root, not a shared bin directory.
 Its parent must exist and be owned by you without group/other write access.
@@ -61,16 +64,34 @@ case "${1:-}" in
     set -- --check-installed --version "$selected" --install-dir "$3/$selected"
     ;;
 esac
+expected_source= expected_asset= expected_licenses=
+reviewed_hex() {
+  [ "${#1}" -eq "$2" ] || invalid 'reviewed identity has the wrong length'
+  case "$1" in *[!0-9a-f]*) invalid 'reviewed identity requires lowercase hexadecimal' ;; esac
+}
+check_reviewed_identity() {
+  [ -n "$expected_source" ] || return 0
+  [ "$expected_source" = "$1" ] || fail 'reviewed source commit differs'
+  [ "$expected_asset" = "$2" ] || fail 'reviewed target binary digest differs'
+  [ "$expected_licenses" = "$3" ] || fail 'reviewed licences digest differs'
+}
 version= destination= mode=install
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version) [ "$#" -ge 2 ] && [ -z "$version" ] || invalid 'supply --version once'; version=$2; shift 2 ;;
     --install-dir) [ "$#" -ge 2 ] && [ -z "$destination" ] || invalid 'supply --install-dir once'; destination=$2; shift 2 ;;
+    --source) [ "$#" -ge 2 ] && [ -z "$expected_source" ] || invalid 'supply --source once'; reviewed_hex "$2" 40; expected_source=$2; shift 2 ;;
+    --asset-sha256) [ "$#" -ge 2 ] && [ -z "$expected_asset" ] || invalid 'supply --asset-sha256 once'; reviewed_hex "$2" 64; expected_asset=$2; shift 2 ;;
+    --licenses-sha256) [ "$#" -ge 2 ] && [ -z "$expected_licenses" ] || invalid 'supply --licenses-sha256 once'; reviewed_hex "$2" 64; expected_licenses=$2; shift 2 ;;
     --check-installed) [ "$mode" = install ] || invalid 'duplicate --check-installed'; mode=check; shift ;;
     --help|-h) usage; exit 0 ;;
     *) invalid "unknown argument: $1 (see --help)" ;;
   esac
 done
+if [ -n "$expected_source$expected_asset$expected_licenses" ]; then
+  [ -n "$expected_source" ] && [ -n "$expected_asset" ] && [ -n "$expected_licenses" ] ||
+    invalid 'supply --source, --asset-sha256 and --licenses-sha256 together'
+fi
 [ -n "$version" ] && [ -n "$destination" ] || invalid 'both --version and --install-dir are required'
 valid_version "$version" || invalid 'version must be canonical N.N.N (at most 64 bytes)'
 case "$destination" in *'
@@ -186,6 +207,7 @@ if [ "$mode" = check ]; then
     [ "$(digest "$destination/bin/cargo-barbican")" = "$recorded_bin" ] &&
     [ "$(digest "$destination/LICENSES.txt")" = "$recorded_notice" ] ||
     fail 'installed bytes or release identity do not match the verification record'
+  check_reviewed_identity "$source" "$recorded_bin" "$recorded_notice"
   printf '%s/bin\n' "$destination"
   exit 0
 fi
@@ -274,6 +296,7 @@ verify_release verify "$tag" --jq "$release_query" > "$stage/release" || fail 'r
 read -r source mac_sha linux_sha notice_sha bundle_sha extra < "$stage/release"
 [ -z "$extra" ] && [ -n "$bundle_sha" ] || fail 'unsupported verified release result'
 case "$target" in aarch64-apple-darwin) asset_sha=$mac_sha ;; *) asset_sha=$linux_sha ;; esac
+check_reviewed_identity "$source" "$asset_sha" "$notice_sha"
 printf 'Verifying %s from %s (%s), target %s\n' "$tag" "$repo" "$source" "$target"
 gh release download "$tag" --repo "github.com/$repo" --dir "$stage/download" \
   --pattern "$asset" --pattern "$notice" --pattern "$bundle" || fail 'release download failed; nothing activated'
