@@ -413,7 +413,9 @@ fn self_init_keeps_legacy_route_and_generated_integrations_share_the_pin() {
         format!("{version}\n")
     );
     let workflow = fs::read_to_string(f.path(".github/workflows/barbican.yml")).unwrap();
-    assert!(workflow.contains("version: ${{ steps.barbican_pin.outputs.version }}"));
+    assert!(workflow.contains("version-file: barbican-version"));
+    assert!(!workflow.contains("steps.barbican_pin.outputs.version"));
+    assert!(!workflow.contains(&format!("          version: {version}\n")));
     assert!(
         workflow.contains(r#"test "$(command -v cargo-barbican)" = "$BARBICAN" && cargo-barbican"#)
     );
@@ -422,7 +424,11 @@ fn self_init_keeps_legacy_route_and_generated_integrations_share_the_pin() {
             .unwrap()
             .contains("--bin-dir barbican-version")
     );
-    f.ok(&mut f.barbican(&["policy", "init"]));
+    let repeat = f.ok(&mut f.barbican(&["policy", "init"]));
+    assert!(rendered(&repeat).contains(&format!(
+        "barbican-version: already present (exact Barbican release {version})"
+    )));
+    assert!(rendered(&repeat).contains("#custom-comparison-runner"));
     assert_eq!(
         fs::read_to_string(f.path("barbican-version")).unwrap(),
         format!("{version}\n")
@@ -443,6 +449,9 @@ fn release_drift_blocks_a_gate_before_cargo_but_status_remains_available() {
     assert!(!status.status.success());
     let report = rendered(&status);
     assert!(report.contains("Repository pin: 9.8.7"));
+    assert!(report.contains("This process executable:"));
+    assert!(report.contains("Runner prerequisites:"));
+    assert!(report.contains("normal local and CI runner"));
     assert!(report.contains("running release is not 9.8.7"));
     let gate = f.run(f.barbican(&["gatehouse", "policy-check"]).env("PATH", ""));
     assert!(!gate.status.success());
@@ -459,6 +468,67 @@ fn release_drift_blocks_a_gate_before_cargo_but_status_remains_available() {
         "9.8.7\n"
     );
     assert!(!f.path("repo-controlled-install").exists());
+}
+
+#[test]
+#[cfg(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+))]
+fn self_status_reports_the_actual_executable_against_the_verified_installation() {
+    let f = Fixture::new();
+    let installed = Fixture::new();
+    let version = env!("CARGO_PKG_VERSION");
+    let target = if cfg!(target_os = "macos") {
+        "aarch64-apple-darwin"
+    } else {
+        "x86_64-unknown-linux-gnu"
+    };
+    f.write("barbican-version", &format!("{version}\n"));
+    let directory = installed.path(version);
+    let bin = directory.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let executable = bin.join("cargo-barbican");
+    let built = env!("CARGO_BIN_EXE_cargo-barbican");
+    fs::copy(built, &executable).unwrap();
+    let notices = directory.join("LICENSES.txt");
+    let notice_bytes = b"Authored installation witness fixture\n";
+    fs::write(&notices, notice_bytes).unwrap();
+    let receipt = directory.join("installation");
+    fs::write(
+        &receipt,
+        format!(
+            "barbican-install-v1 {version} {target} {} {} {}\n",
+            "a".repeat(40),
+            barbican::cargo_tool::sha256(&fs::read(&executable).unwrap()),
+            barbican::cargo_tool::sha256(notice_bytes),
+        ),
+    )
+    .unwrap();
+    for (path, mode) in [
+        (&directory, 0o700),
+        (&bin, 0o700),
+        (&executable, 0o500),
+        (&notices, 0o400),
+        (&receipt, 0o400),
+    ] {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    for (path, comparison) in [
+        (Path::new(built), "differs"),
+        (executable.as_path(), "matches"),
+    ] {
+        let output = f.ok(f
+            .command(path)
+            .args(["self", "status", "--install-dir"])
+            .arg(&directory));
+        let report = rendered(&output);
+        assert!(report.contains(&format!("Verified installation: {}", executable.display())));
+        assert!(report.contains(&format!(
+            "Verified path comparison for this invocation: {comparison}."
+        )));
+    }
 }
 
 #[test]

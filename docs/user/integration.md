@@ -42,8 +42,15 @@ read-only. It checks trusted installation evidence and hashes the installed
 bytes before returning a directory. Setup must succeed before the runner
 dispatches its Barbican steps. The GitHub setup action verifies installation
 and exports its exact `bin-dir` and `executable`. In an existing CI job, give
-the action the exact pin read by the trusted setup stage and check that the
-plain command resolves to its returned path before running the checks.
+the action the checkout-root pin directly and check that the plain command
+resolves to its returned path before running the checks.
+
+```yaml
+- uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
+  id: barbican
+  with:
+    version-file: barbican-version
+```
 
 Run `cargo-barbican self status` for installation and integration diagnostics.
 Then observe the normal runner locally and in CI to confirm that both reach
@@ -73,10 +80,10 @@ No compiler/Python/jq is needed to install/start the checker. Core binary hosts
 are macOS15+ ARM64 and GNU Linux x86-64 glibc2.35+ with libgcc_s.so.1.
 
 ```yaml
-- uses: Rob-Morris/cargo-barbican@7d3cdd6217cda06d9551b78c319cb70b03a7eeee
+- uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
   id: barbican
   with:
-    version: 0.46.1
+    version: 0.47.0
 ```
 
 Use job `permissions: contents: read` and the exact `executable` output.
@@ -189,13 +196,71 @@ lockfile and review policy remain unchanged. This is not an executable sandbox.
 `gatehouse pre-release` remains the full release gate and generated CI default.
 See [the command contract](../functional/cli.md) for exact scope and tokens.
 
+## Custom comparison runner
+
+Provision scanners before checking out the candidate, or in a separate trusted
+setup job. In a protected working directory use an independently reviewed host
+compiler, Cargo configuration and Cargo home. For the generated two-scanner
+configuration, install the reviewed versions into a fresh protected tools root.
+Adapt the scanner list to your configured delegates.
+
+```sh
+set -eu
+cargo install --locked --root "$SCANNER_ROOT" cargo-deny@0.19.6
+cargo install --locked --root "$SCANNER_ROOT" cargo-audit@0.22.1
+```
+
+Run the following Bash block from the workspace root in the normal comparison
+job. Supply the reviewed installer and installation root from operator setup,
+an absolute protected scanner directory and trusted compiler tools on PATH.
+Supply the full comparison commit from the event or maintainer and fetch its
+history. This example uses the repository pin for ordinary reviewed code.
+For independently governed candidates use the admission controller's protected
+pin, verified provider and fresh admission steps instead.
+
+```bash
+set -euo pipefail
+trap 'exit 130' INT
+trap 'exit 143' TERM
+case "$BARBICAN_INSTALLER" in /*) ;; *) exit 2 ;; esac
+case "$SCANNER_ROOT" in /*) ;; *) exit 2 ;; esac
+bin=$(PATH=/usr/bin:/bin /bin/sh "$BARBICAN_INSTALLER" --bin-dir barbican-version "$BARBICAN_INSTALL_ROOT")
+checker="$bin/cargo-barbican"
+export PATH="$SCANNER_ROOT/bin:$PATH"
+for scanner in cargo-deny cargo-audit; do
+  test "$(command -v "$scanner")" = "$SCANNER_ROOT/bin/$scanner"
+done
+printf 'Running verified Barbican: %s\n' "$checker"
+"$checker" toolchain check
+cargo fetch --locked
+[[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+git cat-file -e "$BASE_SHA^{commit}"
+status=0
+record_failure() {
+  case "$1" in 130|143) exit "$1" ;; esac
+  status=$1
+}
+"$checker" gatehouse policy-check || record_failure "$?"
+"$checker" age-lock --base-ref "$BASE_SHA" || record_failure "$?"
+if (( status == 0 )); then
+  "$checker" verify || record_failure "$?"
+fi
+"$checker" toolchain check
+"$checker" assess --base-ref "$BASE_SHA" || record_failure "$?"
+exit "$status"
+```
+
+The log records the exact executable used by the gate. A missing base stops
+the run. A normal policy, age or build rejection keeps the result red and
+still permits assessment after a fresh conformance check.
+
 ## Consumer flow
 
 Follow [Adoption](adoption.md) for the ordered new/existing project journey.
 Install this release using its immutable identity:
 
 ```bash
-cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.46.1 cargo-barbican
+cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.47.0 cargo-barbican
 ```
 
 Init preserves regular policy/process/template files and completed records.
@@ -209,7 +274,7 @@ release into a scratch area. This does not assume an upstream checkout:
 
 ```sh
 barbican_source=$(mktemp -d)
-git clone --depth 1 --branch v0.46.1 \
+git clone --depth 1 --branch v0.47.0 \
   https://github.com/Rob-Morris/cargo-barbican "$barbican_source/upstream"
 # Review templates in "$barbican_source/upstream/templates" before copying.
 ```
@@ -230,7 +295,7 @@ and copying desired files.
 
 ## Versioning and re-sync
 
-Every shipped template carries `Synced from cargo-barbican v0.46.1` provenance.
+Every shipped template carries `Synced from cargo-barbican v0.47.0` provenance.
 The process README and record template are consumer-owned and may be tailored.
 On upgrade, install the reviewed immutable release, obtain its templates in a
 scratch checkout as above, and review diffs before merging desired changes.
@@ -265,8 +330,9 @@ it never overwrites your workflow. Review the complete gate job in [CI](ci.md), 
 steps, reviewed pins, permissions and the separate scheduled audit.
 
 Replace the old combined `Age-lock and assess` step with both independent steps
-and their complete readiness predicates. Include setup IDs, fresh post-gate
-conformance, exact-base availability and the outcome summary. Copying only
+and their complete readiness predicates. Check the exact base and enforce age-lock
+before the build-capable gate. Recheck conformance before independent assessment
+after a normal rejection. Preserve setup IDs and the outcome summary. Copying only
 `!cancelled()` is insufficient: it would allow evidence after unusable setup or
 rejected executable controls. Keep the authoritative gate and every evidence
 command blocking. Branch protection remains operator-owned.

@@ -42,9 +42,9 @@ permissions:
   contents: read
 steps:
   - id: barbican
-    uses: Rob-Morris/cargo-barbican@7d3cdd6217cda06d9551b78c319cb70b03a7eeee
+    uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
     with:
-      version: 0.46.1
+      version: 0.47.0
 ```
 
 Use the exact `steps.barbican.outputs.executable` for checker commands. Pin and
@@ -53,13 +53,13 @@ remains an explicit alternative. Use the already trusted stable Rust 1.95.0
 compiler:
 
 ```sh
-cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.46.1
+cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.47.0
 cargo install --locked cargo-deny@0.19.6 cargo-audit@0.22.1
 ```
 
-For an existing job, update its exact release input or the `barbican-version`
-it reads. Review the setup action SHA separately. Use the receipt-capable
-action above if your integration checks the installation evidence. See the
+For an existing job, update its exact release input or pass
+`version-file: barbican-version` to the reviewed setup action above. Review
+the setup action SHA separately. See the
 [migration instructions](verified-releases.md#upgrading-from-an-older-release).
 
 See [integration.md](integration.md#prerequisites) for the review-then-pin
@@ -77,17 +77,15 @@ cargo barbican self init --toolchain 1.95.0 --ci github
 This writes `.github/workflows/barbican.yml` — a single fail-closed gate job
 that runs on pull requests and pushes to `main` on Ubuntu24.04, sets up the
 checker through its pinned verified-download action, installs separate reviewed
-scanner delegates with `--locked`, pins actions by full commit SHA, fetches the locked dependency
-graph for every target platform (the gate resolves frozen cross-platform
-cargo metadata, so the cache must hold crates a build on the runner's own
-platform never downloads), and runs `gatehouse pre-release`
-plus independent `age-lock` and `assess` checks against the exact PR base.
-After ordinary gate rejection those checks can still run, provided setup,
-fresh toolchain conformance and base availability succeed. Native failures
-remain red; recognised cancellation stops further evidence. A PR job summary
-shows each outcome and explains unavailable reports. If the file already exists it is never
-overwritten: the command fails closed and re-prints the intended contents so
-you can reconcile the difference by hand.
+scanner delegates with `--locked`, pins actions by full commit SHA, and fetches
+the locked dependency graph for all targets so frozen Cargo metadata can inspect
+the whole graph. On a pull request, `age-lock` must pass against the exact PR
+base before `gatehouse pre-release` can compile or test workspace code. `assess`
+uses the same base after a normal age or gate rejection, provided setup and
+fresh toolchain conformance succeed. The PR summary reports each outcome and
+explains unavailable evidence. Failures keep the job red and recognised
+cancellation stops further evidence. When the workflow file already exists,
+init prints the intended contents so you can reconcile the difference by hand.
 
 Configure required CI status checks, branch protection and policy/workflow
 review separately; the generated file alone cannot prevent bypass.
@@ -232,10 +230,10 @@ Ordinary fresh-evidence requirements remain active. Changed current evidence
 or an unapproved candidate refuses before installation; the generator does
 not emit a cached-admission fallback. The workflow then installs through the
 qualified evaluator, verifies installed correspondence and admission,
-checks conformance, fetches dependencies, and runs the existing gate. It never
-activates or edits the candidate pin. After an ordinary gate failure,
-independent release-age and assessment evidence still run when fresh
-eligibility and the explicit base are available. Failures keep the run red;
+checks conformance, fetches dependencies, checks the exact base and enforces
+release age before running the build-capable gate. The candidate pin stays in
+place. After an ordinary age or gate failure, assessment still runs when fresh
+eligibility and the explicit base are available. Failures keep the run red and
 recognised workflow cancellation stops subsequent evidence. The comparative
 `age-lock` and `assess` commands run from the candidate directory with the
 explicit base. Toolchain authority/cache flags remain on the preceding
@@ -267,7 +265,7 @@ after a test-gate failure; consumers still need their own deployment review.
 ## Worked example
 
 ```yaml
-# Synced from cargo-barbican v0.46.1
+# Synced from cargo-barbican v0.47.0
 #
 # cargo-barbican CI enforcement gate.
 #
@@ -315,9 +313,9 @@ jobs:
           persist-credentials: false
       - id: barbican
         name: Set up the exact verified Barbican release
-        uses: Rob-Morris/cargo-barbican@7d3cdd6217cda06d9551b78c319cb70b03a7eeee
+        uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
         with:
-          version: 0.46.1
+          version: 0.47.0
       - id: toolchain
         name: Install the pinned Rust toolchain
         # Reads rust-toolchain.toml; pin your toolchain there for reproducible gates.
@@ -335,13 +333,8 @@ jobs:
         # on this runner never downloads (e.g. Windows-only crates). Plain
         # `cargo fetch` with no --target populates them all.
         run: cargo fetch --locked
-      - id: pre_release
-        name: Pre-release supply-chain gate
-        env:
-          BARBICAN: ${{ steps.barbican.outputs.executable }}
-        run: '"$BARBICAN" gatehouse pre-release'
-      - id: evidence_toolchain
-        name: Check toolchain before PR evidence
+      - id: age_toolchain
+        name: Check toolchain before the PR age gate
         if: >-
           ${{ !cancelled() && github.event_name == 'pull_request' &&
               steps.checkout.outcome == 'success' && steps.toolchain.outcome == 'success' &&
@@ -373,11 +366,26 @@ jobs:
           ${{ !cancelled() && github.event_name == 'pull_request' &&
               steps.checkout.outcome == 'success' && steps.toolchain.outcome == 'success' &&
               steps.barbican.outcome == 'success' && steps.scanners.outcome == 'success' && steps.fetch.outcome == 'success' &&
-              steps.evidence_toolchain.outcome == 'success' && steps.pr_base.outcome == 'success' }}
+              steps.age_toolchain.outcome == 'success' && steps.pr_base.outcome == 'success' }}
         env:
           BARBICAN: ${{ steps.barbican.outputs.executable }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: '"$BARBICAN" age-lock --base-ref "$BASE_SHA"'
+      - id: pre_release
+        name: Pre-release supply-chain gate
+        if: ${{ success() && (github.event_name == 'push' || steps.age_lock.outcome == 'success') }}
+        env:
+          BARBICAN: ${{ steps.barbican.outputs.executable }}
+        run: '"$BARBICAN" gatehouse pre-release'
+      - id: evidence_toolchain
+        name: Check toolchain before PR evidence
+        if: >-
+          ${{ !cancelled() && github.event_name == 'pull_request' &&
+              steps.checkout.outcome == 'success' && steps.toolchain.outcome == 'success' &&
+              steps.barbican.outcome == 'success' && steps.scanners.outcome == 'success' && steps.fetch.outcome == 'success' }}
+        env:
+          BARBICAN: ${{ steps.barbican.outputs.executable }}
+        run: '"$BARBICAN" toolchain check'
       - id: assess
         name: Assess against the PR base
         if: >-
@@ -400,6 +408,7 @@ jobs:
           SCANNERS_OUTCOME: ${{ steps.scanners.outcome }}
           FETCH_OUTCOME: ${{ steps.fetch.outcome }}
           GATE_OUTCOME: ${{ steps.pre_release.outcome }}
+          AGE_TOOLCHAIN_OUTCOME: ${{ steps.age_toolchain.outcome }}
           ELIGIBILITY_OUTCOME: ${{ steps.evidence_toolchain.outcome }}
           BASE_OUTCOME: ${{ steps.pr_base.outcome }}
           AGE_OUTCOME: ${{ steps.age_lock.outcome }}
@@ -421,16 +430,17 @@ jobs:
           if [[ -n "$setup_missing" ]]; then
             unavailable="setup incomplete: $setup_missing"
           fi
-          if [[ "$ELIGIBILITY_OUTCOME" != success ]]; then
-            unavailable="${unavailable}${unavailable:+; }toolchain conformance $(native_outcome "$ELIGIBILITY_OUTCOME")"
-          fi
           if [[ "$BASE_OUTCOME" != success ]]; then
             unavailable="${unavailable}${unavailable:+; }PR base $(native_outcome "$BASE_OUTCOME")"
           fi
           evidence_outcome() {
+            local reason="$unavailable"
+            if [[ "$2" != success ]]; then
+              reason="${reason}${reason:+; }toolchain conformance $(native_outcome "$2")"
+            fi
             case "$1" in
               success|failure) native_outcome "$1" ;;
-              *) printf 'unavailable — %s' "${unavailable:-did not run}" ;;
+              *) printf 'unavailable — %s' "${reason:-did not run}" ;;
             esac
           }
           if [[ "$BASE_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
@@ -453,10 +463,11 @@ jobs:
             printf '| Scanner installation | %s |\n' "$(native_outcome "$SCANNERS_OUTCOME")"
             printf '| Dependency fetch | %s |\n' "$(native_outcome "$FETCH_OUTCOME")"
             printf '| Pre-release gate | %s |\n' "$(native_outcome "$GATE_OUTCOME")"
+            printf '| Pre-build toolchain conformance | %s |\n' "$(native_outcome "$AGE_TOOLCHAIN_OUTCOME")"
             printf '| Evidence toolchain conformance | %s |\n' "$(native_outcome "$ELIGIBILITY_OUTCOME")"
             printf '| PR base availability | %s |\n' "$(native_outcome "$BASE_OUTCOME")"
-            printf '| age-lock | %s |\n' "$(evidence_outcome "$AGE_OUTCOME")"
-            printf '| assess | %s |\n' "$(evidence_outcome "$ASSESS_OUTCOME")"
+            printf '| age-lock | %s |\n' "$(evidence_outcome "$AGE_OUTCOME" "$AGE_TOOLCHAIN_OUTCOME")"
+            printf '| assess | %s |\n' "$(evidence_outcome "$ASSESS_OUTCOME" "$ELIGIBILITY_OUTCOME")"
             printf '\n%s\n' 'Failures retain their command logs and keep the job red. Unavailable evidence is not a passing policy verdict.'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -468,9 +479,9 @@ jobs:
         with:
           persist-credentials: false
       - id: barbican
-        uses: Rob-Morris/cargo-barbican@7d3cdd6217cda06d9551b78c319cb70b03a7eeee
+        uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
         with:
-          version: 0.46.1
+          version: 0.47.0
       - run: rustup toolchain install
       - run: cargo install --locked cargo-deny@0.19.6 cargo-audit@0.22.1
       - run: cargo fetch --locked
@@ -558,7 +569,7 @@ copy only to an absent destination:
 
 ```sh
 barbican_source=$(mktemp -d) &&
-git clone --depth 1 --branch v0.46.1 \
+git clone --depth 1 --branch v0.47.0 \
   https://github.com/Rob-Morris/cargo-barbican "$barbican_source/upstream" &&
 cat "$barbican_source/upstream/templates/hooks/pre-commit"
 ```
@@ -643,10 +654,11 @@ consumer workflows are not rewritten. See the [integration recipe](integration.m
 ## PR evidence availability and migration
 
 The complete gate job above replaces the old default-success-gated combined
-age/assessment step. Both independent checks require successful named setup
-steps, a fresh post-gate `toolchain check`, and the exact event-base commit.
-Neither depends on the gate or the other evidence command succeeding. A valid
-base missing a required file remains a native command failure; a newly added
+age/assessment step. Both comparisons require successful named setup steps and
+the exact event-base commit. The PR job enforces `age-lock` before the
+build-capable gate and checks toolchain conformance again before assessment,
+including after ordinary age or gate failure. A valid base missing a required
+file remains a native command failure. A newly added
 manifest absent from that base remains an intentional dependency addition.
 
 Use `!cancelled()` rather than unconditional `always()`: once cancellation is

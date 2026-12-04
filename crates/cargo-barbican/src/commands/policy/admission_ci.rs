@@ -164,20 +164,35 @@ mod tests {
             "id: admission",
             "id: conformance",
             "id: fetch",
+            "id: base",
+            "id: age_lock",
             "id: pre_release",
+            "id: evidence_toolchain",
+            "id: assess",
         ] {
             let offset = workflow.find(stage).unwrap();
             assert!(offset >= previous, "{stage}");
             previous = offset;
         }
         assert_eq!(workflow.matches("persist-credentials: false").count(), 3);
-        for id in [
-            "evidence_toolchain",
-            "base",
-            "age_lock",
-            "assess",
-            "summary",
-        ] {
+        let gate = workflow
+            .split("      - id: pre_release\n")
+            .nth(1)
+            .unwrap()
+            .split("      - id:")
+            .next()
+            .unwrap();
+        assert!(gate.contains("success() && steps.age_lock.outcome == 'success'"));
+        let assess = workflow
+            .split("      - id: assess\n")
+            .nth(1)
+            .unwrap()
+            .split("      - id:")
+            .next()
+            .unwrap();
+        assert!(!assess.contains("steps.pre_release.outcome"));
+        assert!(!assess.contains("steps.age_lock.outcome"));
+        for id in ["evidence_toolchain", "assess", "summary"] {
             let step = workflow
                 .split(&format!("- id: {id}\n"))
                 .nth(1)
@@ -191,8 +206,8 @@ mod tests {
         assert!(workflow.contains("not a candidate-SHA required check"));
         for (step, cancelled) in [
             ("evidence_toolchain", "pre_release"),
-            ("base", "evidence_toolchain"),
-            ("age_lock", "base"),
+            ("evidence_toolchain", "age_lock"),
+            ("evidence_toolchain", "base"),
             ("assess", "age_lock"),
         ] {
             let step = workflow

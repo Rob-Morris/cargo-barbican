@@ -138,6 +138,94 @@ sys.exit(subprocess.run([os.environ['TEST_JQ'], '-r', query, str(root/name)]).re
         self.assertFalse(self.destination.exists())
         self.assertFalse(self.marker.exists(), 'candidate executed before completed checks')
 
+    def test_reviewed_release_identity_online_and_offline(self):
+        options = ['--version', '9.8.7', '--install-dir', str(self.destination)]
+        expected = ['--source', SOURCE, '--asset-sha256', hashlib.sha256(self.binary.read_bytes()).hexdigest(),
+                    '--licenses-sha256', hashlib.sha256((self.payloads / NAMES[2]).read_bytes()).hexdigest()]
+        for index in (1, 3, 5):
+            wrong = expected.copy()
+            wrong[index] = '0' * len(wrong[index])
+            with self.subTest(field=wrong[index-1]):
+                self.assert_refused(self.run_installer(options + wrong))
+        for invalid in [expected[:2], expected + expected[:2], ['--source', ''], ['--source', 'A' * 40]]:
+            self.assert_refused(self.run_installer(options + invalid), status=2)
+        calls = [json.loads(line) for line in (self.state / 'calls').read_text().splitlines()]
+        self.assertFalse(any(call[:2] == ['release', 'download'] for call in calls))
+        result = self.run_installer(options + expected)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.marker.unlink()
+        for index in (1, 3, 5):
+            wrong = expected.copy()
+            wrong[index] = '0' * len(wrong[index])
+            result = self.run_installer(['--check-installed'] + options + wrong)
+            self.assertEqual(result.returncode, 1, result.stderr)
+        result = self.run_installer(['--check-installed'] + options + expected)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_composite_action_selects_one_exact_version(self):
+        script = (REPO / 'action.yml').read_text().split('      run: |\n')[1]
+        env = dict(os.environ, BARBICAN_ACTION_PATH=str(REPO), GITHUB_WORKSPACE=str(self.state),
+                   BARBICAN_SERVER_URL='https://github.com', RUNNER_ENVIRONMENT='github-hosted',
+                   RUNNER_TEMP=str(self.state), GITHUB_OUTPUT=str(self.state / 'output'),
+                   GITHUB_PATH=str(self.state / 'path'), TEST_STATE=str(self.state),
+                   TEST_JQ=shutil.which('jq'), PATH=str(self.fakebin) + os.pathsep + os.environ['PATH'])
+        pin = self.state / 'barbican-version'
+        for version, file, contents, expected_status in [
+            ('', '', None, 2), ('9.8.7', 'barbican-version', None, 2),
+            ('', '../other', None, 2), ('', 'barbican-version', None, 2),
+            ('', 'barbican-version', '9.8.7', 2), ('', 'barbican-version', '9.8.7\n', 0),
+            ('9.8.7', '', None, 0)
+        ]:
+            pin.unlink(missing_ok=True)
+            self.marker.unlink(missing_ok=True)
+            if contents is not None:
+                pin.write_text(contents)
+            result = subprocess.run(['/bin/bash', '-c', script],
+                                    env=dict(env, BARBICAN_VERSION=version, BARBICAN_VERSION_FILE=file),
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, expected_status, result.stderr)
+            self.assertEqual(self.marker.exists(), expected_status == 0)
+
+    def test_custom_comparison_runner_preserves_failures_and_assessment(self):
+        recipe = (REPO / 'docs/user/integration.md').read_text().split('## Custom comparison runner')[1]
+        script = recipe.split('```bash\n')[1].split('```')[0]
+        def stub(path, body):
+            path.write_text('#!/bin/sh\n' + body)
+            path.chmod(0o700)
+        checker_bin = self.state / 'verified-bin'
+        checker_bin.mkdir()
+        stub(self.state / 'bootstrap', 'printf "%s\\n" "$VERIFIED_BIN"')
+        stub(checker_bin / 'cargo-barbican',
+             'echo "$*" >> "$TRACE"\n[ "$1" != "$REJECT" ] || exit 1')
+        scanner_bin = self.state / 'scanners/bin'
+        scanner_bin.mkdir(parents=True)
+        provision = recipe.split('```sh\n')[1].split('```')[0]
+        stub(self.state / 'cargo', '''test "$1 $2 $3 $4" = "install --locked --root $SCANNER_ROOT" || exit 7
+case "$5" in cargo-deny@0.19.6|cargo-audit@0.22.1) ;; *) exit 7 ;; esac
+tool="$SCANNER_ROOT/bin/${5%@*}"
+printf '#!/bin/sh\\nexit 0\\n' > "$tool" && chmod 700 "$tool"''')
+        subprocess.run(['/bin/sh', '-ec', provision],
+                       env=dict(os.environ, SCANNER_ROOT=str(scanner_bin.parent),
+                                PATH=str(self.state) + ':/usr/bin:/bin'), check=True)
+        stub(self.state / 'cargo', 'test "$*" = "fetch --locked"')
+        stub(self.state / 'git', 'test "$*" = "cat-file -e ${BASE_SHA}^{commit}"')
+        trace = self.state / 'trace'
+        env = dict(os.environ, TRACE=str(trace), VERIFIED_BIN=str(checker_bin),
+                   BARBICAN_INSTALLER=str(self.state / 'bootstrap'), BARBICAN_INSTALL_ROOT=str(self.state),
+                   SCANNER_ROOT=str(scanner_bin.parent), PATH=str(self.state) + ':/usr/bin:/bin', BASE_SHA=SOURCE)
+        for reject in ['', 'gatehouse', 'age-lock', 'verify', 'assess']:
+            trace.unlink(missing_ok=True)
+            result = subprocess.run(['/bin/bash', '-c', script], env=dict(env, REJECT=reject),
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, int(bool(reject)), result.stderr)
+            calls = trace.read_text().splitlines()
+            expected = ['toolchain check', 'gatehouse policy-check', 'age-lock --base-ref ' + SOURCE]
+            if reject not in ['gatehouse', 'age-lock']:
+                expected.append('verify')
+            self.assertEqual(calls, expected + ['toolchain check', 'assess --base-ref ' + SOURCE])
+            self.assertIn(str(checker_bin / 'cargo-barbican'), result.stdout)
+
     def test_scoped_path_rechecks_pin_and_installed_bytes_without_executing(self):
         repo = self.state / 'repo'
         repo.mkdir(mode=0o700)

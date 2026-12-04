@@ -1,4 +1,4 @@
-# Synced from cargo-barbican v0.46.1
+# Synced from cargo-barbican v0.47.0
 # Review the version-matched docs/user/ci.md#maintainer-dispatched-admission.
 # A trusted maintainer must dispatch from the reviewed immutable protected
 # controller tag. Optional actor/event policies add defence in depth.
@@ -149,24 +149,8 @@ jobs:
           @@SIGNAL_GUARD@@
           unset RUSTUP_TOOLCHAIN
           cargo fetch --locked
-      - id: pre_release
-        name: Pre-release supply-chain gate
-        working-directory: candidate
-        run: |
-          @@SIGNAL_GUARD@@
-          unset RUSTUP_TOOLCHAIN
-          "$BARBICAN_TOOLS/bin/cargo-barbican" --repo "$PWD" --data-dir "$BARBICAN_DATA" --cache-dir "$BARBICAN_CACHE" gatehouse pre-release
-      - id: evidence_toolchain
-        name: Recheck eligibility before comparative evidence
-        if: ${{ !cancelled() && steps.fetch.outcome == 'success' && steps.fetch.outputs.cancelled != 'true' && steps.pre_release.outputs.cancelled != 'true' }}
-        working-directory: candidate
-        run: |
-          @@SIGNAL_GUARD@@
-          unset RUSTUP_TOOLCHAIN
-          "$BARBICAN_TOOLS/bin/cargo-barbican" --repo "$PWD" --data-dir "$BARBICAN_DATA" --cache-dir "$BARBICAN_CACHE" toolchain check
       - id: base
         name: Check explicit comparison base
-        if: ${{ !cancelled() && steps.fetch.outcome == 'success' && steps.fetch.outputs.cancelled != 'true' && steps.pre_release.outputs.cancelled != 'true' && steps.evidence_toolchain.outputs.cancelled != 'true' }}
         working-directory: candidate
         run: |
           @@SIGNAL_GUARD@@
@@ -174,12 +158,27 @@ jobs:
           git cat-file -e "$BASE_SHA^{commit}"
       - id: age_lock
         name: Compare dependency release age
-        if: ${{ !cancelled() && steps.fetch.outcome == 'success' && steps.evidence_toolchain.outcome == 'success' && steps.base.outcome == 'success' && steps.pre_release.outputs.cancelled != 'true' && steps.evidence_toolchain.outputs.cancelled != 'true' && steps.base.outputs.cancelled != 'true' }}
         working-directory: candidate
         run: |
           @@SIGNAL_GUARD@@
           unset RUSTUP_TOOLCHAIN
           "$BARBICAN_TOOLS/bin/cargo-barbican" age-lock --base-ref "$BASE_SHA"
+      - id: pre_release
+        name: Pre-release supply-chain gate
+        if: ${{ success() && steps.age_lock.outcome == 'success' }}
+        working-directory: candidate
+        run: |
+          @@SIGNAL_GUARD@@
+          unset RUSTUP_TOOLCHAIN
+          "$BARBICAN_TOOLS/bin/cargo-barbican" --repo "$PWD" --data-dir "$BARBICAN_DATA" --cache-dir "$BARBICAN_CACHE" gatehouse pre-release
+      - id: evidence_toolchain
+        name: Recheck eligibility before comparative evidence
+        if: ${{ !cancelled() && steps.fetch.outcome == 'success' && steps.fetch.outputs.cancelled != 'true' && steps.age_lock.outputs.cancelled != 'true' && steps.base.outputs.cancelled != 'true' && steps.pre_release.outputs.cancelled != 'true' }}
+        working-directory: candidate
+        run: |
+          @@SIGNAL_GUARD@@
+          unset RUSTUP_TOOLCHAIN
+          "$BARBICAN_TOOLS/bin/cargo-barbican" --repo "$PWD" --data-dir "$BARBICAN_DATA" --cache-dir "$BARBICAN_CACHE" toolchain check
       - id: assess
         name: Assess dependency changes
         if: ${{ !cancelled() && steps.fetch.outcome == 'success' && steps.evidence_toolchain.outcome == 'success' && steps.base.outcome == 'success' && steps.pre_release.outputs.cancelled != 'true' && steps.evidence_toolchain.outputs.cancelled != 'true' && steps.base.outputs.cancelled != 'true' && steps.age_lock.outputs.cancelled != 'true' }}

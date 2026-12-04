@@ -366,7 +366,7 @@ docs/
 
 
 `toolchain check` exposes the existing canonical conformance owner for diagnosis
-and generated post-gate PR evidence. Gatehouse and verify continue using the
+and generated PR conformance checks before release-age enforcement and assessment. Gatehouse and verify continue using the
 internal owner directly; no persisted receipt or subprocess recursion is added.
 Generated evidence keeps independent strict commands, exact base and native
 failures, with fresh eligibility and recognised-cancellation checks. See the

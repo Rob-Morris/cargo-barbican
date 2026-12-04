@@ -479,11 +479,21 @@ fn status(
     let effective = approved.map(|path| approved_pin(path, repo)).transpose()?;
     let expected = effective.as_ref().or(candidate.as_ref());
     let running = env!("CARGO_PKG_VERSION");
+    let running_path = env::current_exe().and_then(fs::canonicalize).ok();
     let mut blocked = false;
     writeln!(
         stdout,
         "Barbican setup\n  Repository pin: {}\n  Running release: {running}",
         candidate.as_deref().unwrap_or("unset")
+    )
+    .map_err(CommandError::Io)?;
+    writeln!(
+        stdout,
+        "  This process executable: {}",
+        running_path.as_ref().map_or_else(
+            || "unknown".to_owned(),
+            |path| escape_render_field(&path.display().to_string())
+        )
     )
     .map_err(CommandError::Io)?;
     if let Some(effective) = &effective {
@@ -523,11 +533,15 @@ fn status(
         };
         let budget = Budget::new(false).map_err(self_error)?;
         match installer(repo, &destination, expected, true, &budget) {
-            Ok(bin) => writeln!(
-                stdout,
-                "  Verified installation: {}",
-                escape_render_field(bin.trim_end())
-            ),
+            Ok(bin) => {
+                let executable = Path::new(bin.trim_end_matches('\n')).join("cargo-barbican");
+                let selection = match &running_path {
+                    Some(path) if path == &executable => "matches",
+                    Some(_) => "differs",
+                    None => "unknown",
+                };
+                writeln!(stdout, "  Verified installation: {}\n  Verified path comparison for this invocation: {selection}.", escape_render_field(&executable.display().to_string()))
+            }
             Err(error) => {
                 blocked = true;
                 writeln!(
@@ -564,6 +578,28 @@ fn status(
         }
         Err(error) => return Err(CommandError::Io(error)),
     };
+    writeln!(stdout, "  Runner prerequisites: trusted rustup, cargo, rustc, rustdoc and scanner delegates from barbican.toml (lockfile scanner: {}).", config.delegates.advisories.lockfile_scanner.as_str()).map_err(CommandError::Io)?;
+    for file in ["rust-toolchain.toml", "reviewed-targets.toml"] {
+        if !fs::symlink_metadata(repo.join(file)).is_ok_and(|metadata| metadata.is_file()) {
+            writeln!(
+                stdout,
+                "  Warning: {file} must be a regular file for the normal gate."
+            )
+            .map_err(CommandError::Io)?;
+        }
+    }
+    if config.verify.test_runner == barbican::TestRunner::Nextest {
+        writeln!(
+            stdout,
+            "  Runner prerequisite: cargo-nextest (configured version: {}).",
+            config
+                .verify
+                .nextest_version
+                .as_ref()
+                .map_or("unset", |version| version.as_str())
+        )
+        .map_err(CommandError::Io)?;
+    }
     for file in [
         "check",
         ".github/workflows/barbican.yml",
@@ -581,6 +617,7 @@ fn status(
             let setup = if text.contains("--bin-dir")
                 || text.contains("steps.barbican_pin.outputs.version")
                 || text.contains("approved/barbican-version")
+                || text.contains("version-file: barbican-version")
             {
                 "pinned setup reference found"
             } else {
@@ -590,7 +627,7 @@ fn status(
                 .map_err(CommandError::Io)?;
         }
     }
-    writeln!(stdout, "  Warning: runner selection is unconfirmed by static inspection. Witness the normal local and CI checks.").map_err(CommandError::Io)?;
+    writeln!(stdout, "  Warning: runner selection is unconfirmed by static inspection. In the normal local and CI runner, log the verified absolute executable and use that same path for the gate. Run self status through that path to witness this invocation.").map_err(CommandError::Io)?;
     if config.tools.admission_scope.is_none() {
         writeln!(
             stdout,

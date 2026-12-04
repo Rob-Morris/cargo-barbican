@@ -14,10 +14,10 @@ script piped to a shell:
 ```sh
 bootstrap=$(mktemp -d)
 gh api --hostname github.com -H 'Accept: application/vnd.github.raw+json' \
-  'repos/Rob-Morris/cargo-barbican/contents/scripts/install-barbican.sh?ref=7d3cdd6217cda06d9551b78c319cb70b03a7eeee' \
+  'repos/Rob-Morris/cargo-barbican/contents/scripts/install-barbican.sh?ref=383f8442e2e8e22c95c6a43094680f5dd13d9057' \
   > "$bootstrap/install-barbican.sh"
 # Review the downloaded pinned source before continuing.
-version=0.46.1
+version=0.47.0
 mkdir -p "$HOME/.local/barbican"
 sh "$bootstrap/install-barbican.sh" --version "$version" --install-dir "$HOME/.local/barbican/$version"
 "$HOME/.local/barbican/$version/bin/cargo-barbican" --version
@@ -61,8 +61,10 @@ leave a complete install and reports that effect.
 ## GitHub Actions adapter
 
 The root composite `action.yml` calls this same installer. Consumers pin its
-full reviewed commit SHA and supply an exact `version`; no default version is
-provided. Configure the caller job with `permissions: contents: read`; the adapter cannot
+full reviewed commit SHA and supply either an exact `version` or
+`version-file: barbican-version`. The second option reads the canonical pin in
+the checkout root using the installer's pin reader. Configure the caller job
+with `permissions: contents: read`; the adapter cannot
 reduce a more privileged caller token. It uses the built-in job token only
 during setup, installs
 into a fresh job-local root, returns `executable` and `bin-dir`, and adds that
@@ -159,3 +161,15 @@ alone cannot supply missing authentication. Do not put the token in GITHUB_ENV
 or pass it to candidate-stage commands. Use the exact resulting checker path
 for admission before probing/installing the candidate compiler. Copying the
 checker does not produce an admission receipt or weaken any existing guard.
+
+## Independently reviewed release identities
+
+The installer accepts an optional complete set of reviewed identities
+with both online install and offline `--check-installed`. Supply `--source`
+with the 40-character source commit, `--asset-sha256` with the 64-character
+digest of the binary for the runner target, and `--licenses-sha256` with the
+64-character digest of the release licences. Use lowercase hexadecimal from
+independent review. Online installation compares the signed release fields
+before downloading or executing the binary. Offline verification checks the
+installed bytes and receipt against the same reviewed values. Take these
+expected identities from independently reviewed inputs, including in CI.

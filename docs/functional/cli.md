@@ -1658,8 +1658,9 @@ The legacy non-admission `policy init --ci github` workflow keeps the
 authoritative pre-release gate fail-fast.
 PR evidence has two independent steps: `age-lock` and strict `assess`, each with
 `!cancelled()` plus explicit successful checkout/toolchain-install/grouped-tool/
-fetch outcomes, fresh post-gate `toolchain check` and explicit PR-base commit
-availability. Gate or age failure cannot alone suppress assessment. No command
+fetch outcomes and explicit PR-base commit availability. The PR age gate
+requires fresh conformance and succeeds before the build-capable pre-release
+gate runs. Assessment rechecks conformance after ordinary age or gate rejection. No command
 failure is converted to success. Base SHA passes through a quoted environment
 variable; commit validation never falls back to HEAD, a merge-base or an empty
 lockfile. Missing baseline files remain each command's own failure.

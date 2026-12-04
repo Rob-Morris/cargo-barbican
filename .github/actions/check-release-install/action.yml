@@ -26,13 +26,13 @@ runs:
         root=$(mktemp -d "$RUNNER_TEMP/barbican-public-proof.XXXXXXXX")
         root=$(cd "$root" && pwd -P)
         gh api --hostname github.com -H 'Accept: application/vnd.github.raw+json' \
-          'repos/Rob-Morris/cargo-barbican/contents/scripts/install-barbican.sh?ref=7d3cdd6217cda06d9551b78c319cb70b03a7eeee' \
+          'repos/Rob-Morris/cargo-barbican/contents/scripts/install-barbican.sh?ref=383f8442e2e8e22c95c6a43094680f5dd13d9057' \
           > "$root/install-barbican.sh"
         /bin/sh "$root/install-barbican.sh" --version "$RELEASE_VERSION" --install-dir "$root/$RELEASE_VERSION"
         printf 'executable=%s/%s/bin/cargo-barbican\n' "$root" "$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
     - name: Install with the pinned setup action
       id: setup
-      uses: Rob-Morris/cargo-barbican@7d3cdd6217cda06d9551b78c319cb70b03a7eeee
+      uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
       with:
         version: ${{ inputs.version }}
     - name: Check receipts, PATH selection and executable identity

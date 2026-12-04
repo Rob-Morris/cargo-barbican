@@ -280,12 +280,12 @@ fails if the tool is absent or wrong; CI runs it on macOS and Linux. Keep
 `scripts/verify.sh` as the ordinary dogfooded gate.
 
 
-`toolchain check` exposes the existing canonical conformance owner for diagnosis
-and generated post-gate PR evidence. Gatehouse and verify continue using the
-internal owner directly; no persisted receipt or subprocess recursion is added.
-Generated evidence keeps independent strict commands, exact base and native
-failures, with fresh eligibility and recognised-cancellation checks. See the
-functional CLI contract and user CI migration guidance.
+`toolchain check` exposes the existing canonical conformance owner for diagnosis,
+the generated pre-build age check and the independent PR assessment. Gatehouse
+and verify continue to call that owner directly. Generated evidence keeps
+independent strict commands, the exact base and native failures, with fresh
+eligibility and recognised-cancellation checks. See the functional CLI contract
+and user CI migration guidance.
 
 
 For adoption changes, run `sh scripts/verify-adoption.sh` in addition to the

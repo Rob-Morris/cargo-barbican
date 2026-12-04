@@ -15,7 +15,7 @@ and [notice custody](../dependency-reviews/2026-11-25-binary-distribution-notice
    versions, lockfile workspace versions, canonical Summary/index, README/docs
    and generated template pins coherent. The setup action pins the already
    reviewed receipt-capable bootstrap commit
-   `7d3cdd6217cda06d9551b78c319cb70b03a7eeee`. Cut the version commit on top of
+   `383f8442e2e8e22c95c6a43094680f5dd13d9057`. Cut the version commit on top of
    that bootstrap commit and squash in the reviewed development changes. Push
    the resulting candidate so GitHub can fetch the bootstrap during rehearsal.
    The standalone docs, generated workflow and release check use the same

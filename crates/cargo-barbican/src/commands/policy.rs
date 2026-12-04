@@ -51,7 +51,7 @@ const GITHUB_WORKFLOW_PATH: &str = ".github/workflows/barbican.yml";
 /// so the workflow's own `${{ ... }}` expressions pass through verbatim rather
 /// than colliding with Rust's format braces. Third-party actions are pinned by
 /// full commit SHA to match the repo's own dogfooded `ci.yml`.
-const GITHUB_CI_WORKFLOW: &str = r#"# Synced from cargo-barbican v0.46.1
+const GITHUB_CI_WORKFLOW: &str = r#"# Synced from cargo-barbican v0.47.0
 #
 # cargo-barbican CI enforcement gate.
 #
@@ -96,9 +96,9 @@ jobs:
           persist-credentials: false
       - id: barbican
         name: Set up the exact verified Barbican release
-        uses: Rob-Morris/cargo-barbican@7d3cdd6217cda06d9551b78c319cb70b03a7eeee
+        uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
         with:
-          version: 0.46.1
+          version: 0.47.0
       - id: toolchain
         name: Install the pinned Rust toolchain
         # Reads rust-toolchain.toml; pin your toolchain there for reproducible gates.
@@ -116,13 +116,8 @@ jobs:
         # on this runner never downloads (e.g. Windows-only crates). Plain
         # `cargo fetch` with no --target populates them all.
         run: cargo fetch --locked
-      - id: pre_release
-        name: Pre-release supply-chain gate
-        env:
-          BARBICAN: ${{ steps.barbican.outputs.executable }}
-        run: '"$BARBICAN" gatehouse pre-release'
-      - id: evidence_toolchain
-        name: Check toolchain before PR evidence
+      - id: age_toolchain
+        name: Check toolchain before the PR age gate
         if: >-
           ${{ !cancelled() && github.event_name == 'pull_request' &&
               steps.checkout.outcome == 'success' && steps.toolchain.outcome == 'success' &&
@@ -154,11 +149,26 @@ jobs:
           ${{ !cancelled() && github.event_name == 'pull_request' &&
               steps.checkout.outcome == 'success' && steps.toolchain.outcome == 'success' &&
               steps.barbican.outcome == 'success' && steps.scanners.outcome == 'success' && steps.fetch.outcome == 'success' &&
-              steps.evidence_toolchain.outcome == 'success' && steps.pr_base.outcome == 'success' }}
+              steps.age_toolchain.outcome == 'success' && steps.pr_base.outcome == 'success' }}
         env:
           BARBICAN: ${{ steps.barbican.outputs.executable }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: '"$BARBICAN" age-lock --base-ref "$BASE_SHA"'
+      - id: pre_release
+        name: Pre-release supply-chain gate
+        if: ${{ success() && (github.event_name == 'push' || steps.age_lock.outcome == 'success') }}
+        env:
+          BARBICAN: ${{ steps.barbican.outputs.executable }}
+        run: '"$BARBICAN" gatehouse pre-release'
+      - id: evidence_toolchain
+        name: Check toolchain before PR evidence
+        if: >-
+          ${{ !cancelled() && github.event_name == 'pull_request' &&
+              steps.checkout.outcome == 'success' && steps.toolchain.outcome == 'success' &&
+              steps.barbican.outcome == 'success' && steps.scanners.outcome == 'success' && steps.fetch.outcome == 'success' }}
+        env:
+          BARBICAN: ${{ steps.barbican.outputs.executable }}
+        run: '"$BARBICAN" toolchain check'
       - id: assess
         name: Assess against the PR base
         if: >-
@@ -181,6 +191,7 @@ jobs:
           SCANNERS_OUTCOME: ${{ steps.scanners.outcome }}
           FETCH_OUTCOME: ${{ steps.fetch.outcome }}
           GATE_OUTCOME: ${{ steps.pre_release.outcome }}
+          AGE_TOOLCHAIN_OUTCOME: ${{ steps.age_toolchain.outcome }}
           ELIGIBILITY_OUTCOME: ${{ steps.evidence_toolchain.outcome }}
           BASE_OUTCOME: ${{ steps.pr_base.outcome }}
           AGE_OUTCOME: ${{ steps.age_lock.outcome }}
@@ -202,16 +213,17 @@ jobs:
           if [[ -n "$setup_missing" ]]; then
             unavailable="setup incomplete: $setup_missing"
           fi
-          if [[ "$ELIGIBILITY_OUTCOME" != success ]]; then
-            unavailable="${unavailable}${unavailable:+; }toolchain conformance $(native_outcome "$ELIGIBILITY_OUTCOME")"
-          fi
           if [[ "$BASE_OUTCOME" != success ]]; then
             unavailable="${unavailable}${unavailable:+; }PR base $(native_outcome "$BASE_OUTCOME")"
           fi
           evidence_outcome() {
+            local reason="$unavailable"
+            if [[ "$2" != success ]]; then
+              reason="${reason}${reason:+; }toolchain conformance $(native_outcome "$2")"
+            fi
             case "$1" in
               success|failure) native_outcome "$1" ;;
-              *) printf 'unavailable — %s' "${unavailable:-did not run}" ;;
+              *) printf 'unavailable — %s' "${reason:-did not run}" ;;
             esac
           }
           if [[ "$BASE_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
@@ -234,42 +246,22 @@ jobs:
             printf '| Scanner installation | %s |\n' "$(native_outcome "$SCANNERS_OUTCOME")"
             printf '| Dependency fetch | %s |\n' "$(native_outcome "$FETCH_OUTCOME")"
             printf '| Pre-release gate | %s |\n' "$(native_outcome "$GATE_OUTCOME")"
+            printf '| Pre-build toolchain conformance | %s |\n' "$(native_outcome "$AGE_TOOLCHAIN_OUTCOME")"
             printf '| Evidence toolchain conformance | %s |\n' "$(native_outcome "$ELIGIBILITY_OUTCOME")"
             printf '| PR base availability | %s |\n' "$(native_outcome "$BASE_OUTCOME")"
-            printf '| age-lock | %s |\n' "$(evidence_outcome "$AGE_OUTCOME")"
-            printf '| assess | %s |\n' "$(evidence_outcome "$ASSESS_OUTCOME")"
+            printf '| age-lock | %s |\n' "$(evidence_outcome "$AGE_OUTCOME" "$AGE_TOOLCHAIN_OUTCOME")"
+            printf '| assess | %s |\n' "$(evidence_outcome "$ASSESS_OUTCOME" "$ELIGIBILITY_OUTCOME")"
             printf '\n%s\n' 'Failures retain their command logs and keep the job red. Unavailable evidence is not a passing policy verdict.'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 "#;
 
 fn pinned_ci_workflow() -> String {
-    const READ_PIN: &str = r#"      - id: barbican_pin
-        name: Read the exact Barbican release pin
-        shell: bash
-        run: |
-          if [[ ! -f barbican-version || -L barbican-version ]]; then
-            echo 'A regular barbican-version file is required' >&2
-            exit 1
-          fi
-          test "$(stat -c %h barbican-version)" -eq 1
-          test "$(wc -c < barbican-version)" -le 65
-          version=$(cat barbican-version)
-          [[ "$version" =~ ^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$ ]]
-          printf '%s\n' "$version" | cmp -s - barbican-version
-          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
-"#;
-    let workflow = GITHUB_CI_WORKFLOW.replacen(
-        "      - id: barbican\n",
-        &format!("{READ_PIN}      - id: barbican\n"),
-        1,
-    );
-    let (before, version_and_after) = workflow
-        .split_once("          version: ")
-        .expect("setup version input");
-    let (_, after) = version_and_after
-        .split_once('\n')
-        .expect("setup version line");
-    format!("{before}          version: ${{{{ steps.barbican_pin.outputs.version }}}}\n{after}")
+    GITHUB_CI_WORKFLOW
+        .replacen(
+            concat!("          version: ", env!("CARGO_PKG_VERSION"), "\n"),
+            "          version-file: barbican-version\n",
+            1,
+        )
         .replace(
             r#"run: '"$BARBICAN" "#,
             r#"run: 'export PATH="${BARBICAN%/*}:$PATH"; test "$(command -v cargo-barbican)" = "$BARBICAN" && cargo-barbican "#,
@@ -484,8 +476,13 @@ fn ensure_barbican_pin(
             );
             Ok(Err(()))
         }
-        Ok(Some(_)) => {
-            report.already_present(path);
+        Ok(Some(existing)) => {
+            report.items.push(InitReportItem {
+                path: path.to_path_buf(),
+                status: InitStatus::AlreadyPresentWithDetail(format!(
+                    "exact Barbican release {existing}"
+                )),
+            });
             Ok(Ok(true))
         }
         Ok(None) => match requested {
@@ -784,7 +781,9 @@ impl InitReport {
         writeln!(stdout, "Policy init:").map_err(CommandError::Io)?;
         for item in &self.items {
             match &item.status {
-                InitStatus::Blocked(detail) | InitStatus::CreatedWithDetail(detail) => writeln!(
+                InitStatus::Blocked(detail)
+                | InitStatus::CreatedWithDetail(detail)
+                | InitStatus::AlreadyPresentWithDetail(detail) => writeln!(
                     stdout,
                     "- {}: {} ({})",
                     item.path.display(),
@@ -828,6 +827,7 @@ impl InitReport {
         }
 
         let version = env!("CARGO_PKG_VERSION");
+        writeln!(stdout, "For a custom runner, use self status to check the configured pin and installation. Provision trusted scanners and run exact-base age-lock before compiling. Witness the checker path inside the normal runner. {}", versioned_guide(version, "docs/user/integration.md#custom-comparison-runner")).map_err(CommandError::Io)?;
         if ci.is_some() {
             writeln!(
                 stdout,
@@ -865,6 +865,7 @@ enum InitStatus {
     Created,
     CreatedWithDetail(String),
     AlreadyPresent,
+    AlreadyPresentWithDetail(String),
     Blocked(String),
 }
 
@@ -873,7 +874,7 @@ impl InitStatus {
         match self {
             Self::Created => "created",
             Self::CreatedWithDetail(_) => "created",
-            Self::AlreadyPresent => "already present",
+            Self::AlreadyPresent | Self::AlreadyPresentWithDetail(_) => "already present",
             Self::Blocked(_) => "blocked",
         }
     }
@@ -923,10 +924,10 @@ mod tests {
         );
         assert!(!GITHUB_CI_WORKFLOW.contains("cargo barbican inventory --enforce"));
         assert!(GITHUB_CI_WORKFLOW.contains("cargo install --locked"));
-        assert!(GITHUB_CI_WORKFLOW.contains("version: 0.46.1"));
+        assert!(GITHUB_CI_WORKFLOW.contains("version: 0.47.0"));
         assert!(
             GITHUB_CI_WORKFLOW
-                .contains("Rob-Morris/cargo-barbican@7d3cdd6217cda06d9551b78c319cb70b03a7eeee")
+                .contains("Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057")
         );
         assert!(!GITHUB_CI_WORKFLOW.contains("cargo install --locked --git"));
         assert!(GITHUB_CI_WORKFLOW.contains("cargo-deny@0.19.6"));
@@ -987,7 +988,13 @@ mod tests {
 
     #[test]
     fn pr_evidence_steps_are_independent_and_require_complete_eligibility() {
-        for id in ["evidence_toolchain", "pr_base", "age_lock", "assess"] {
+        for id in [
+            "age_toolchain",
+            "evidence_toolchain",
+            "pr_base",
+            "age_lock",
+            "assess",
+        ] {
             let step = workflow_step(id);
             assert!(step.contains("!cancelled()"), "{id}");
             assert!(step.contains("github.event_name == 'pull_request'"), "{id}");
@@ -1003,18 +1010,24 @@ mod tests {
         }
         for id in ["age_lock", "assess"] {
             let step = workflow_step(id);
-            for prerequisite in ["evidence_toolchain", "pr_base"] {
+            let conformance = if id == "age_lock" {
+                "age_toolchain"
+            } else {
+                "evidence_toolchain"
+            };
+            for prerequisite in [conformance, "pr_base"] {
                 assert!(step.contains(&format!("steps.{prerequisite}.outcome == 'success'")));
             }
             assert!(step.contains("BASE_SHA: ${{ github.event.pull_request.base.sha }}"));
             assert!(step.contains("--base-ref \"$BASE_SHA\""));
         }
-        assert_eq!(
-            GITHUB_CI_WORKFLOW
-                .matches("\"$BARBICAN\" toolchain check")
-                .count(),
-            1
-        );
+        let age = GITHUB_CI_WORKFLOW.find("      - id: age_lock").unwrap();
+        let gate = GITHUB_CI_WORKFLOW.find("      - id: pre_release").unwrap();
+        let assess = GITHUB_CI_WORKFLOW.find("      - id: assess").unwrap();
+        assert!(age < gate && gate < assess);
+        assert!(workflow_step("pre_release").contains(
+            "success() && (github.event_name == 'push' || steps.age_lock.outcome == 'success')"
+        ));
         for forbidden in [
             "continue-on-error",
             "always()",
@@ -1062,11 +1075,11 @@ mod tests {
             ),
             (
                 &[
-                    ("ELIGIBILITY_OUTCOME", "failure"),
+                    ("AGE_TOOLCHAIN_OUTCOME", "failure"),
                     ("BASE_OUTCOME", "failure"),
                     ("AGE_OUTCOME", "skipped"),
                 ],
-                "toolchain conformance failure; PR base failure",
+                "PR base failure; toolchain conformance failure",
             ),
             (
                 &[("BARBICAN_OUTCOME", "failure"), ("AGE_OUTCOME", "skipped")],
@@ -1106,6 +1119,7 @@ mod tests {
                 "SCANNERS_OUTCOME",
                 "FETCH_OUTCOME",
                 "GATE_OUTCOME",
+                "AGE_TOOLCHAIN_OUTCOME",
                 "ELIGIBILITY_OUTCOME",
                 "BASE_OUTCOME",
                 "AGE_OUTCOME",

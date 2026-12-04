@@ -104,19 +104,30 @@ printf '%s\n' "$setup_revision" | grep -Eq '^[0-9a-f]{40}$' &&
 assert_setup_examples() {
   file_label=$1
   awk -v action="Rob-Morris/cargo-barbican@$setup_revision" -v version="$crate_version" '
-    /^[[:space:]]+-[[:space:]]/ && awaiting_version { invalid=1; awaiting_version=0 }
+    function finish_setup() {
+      if (in_setup && inputs != 1) invalid=1
+      in_setup=0
+      inputs=0
+    }
+    /^[[:space:]]*-[[:space:]]/ { finish_setup() }
     /^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]+Rob-Morris\/cargo-barbican@/ {
+      finish_setup()
       sub(/^.*uses:[[:space:]]+/, "")
-      if ($1 != action || awaiting_version) invalid=1
+      if ($1 != action) invalid=1
       actions++
-      awaiting_version=1
+      in_setup=1
     }
-    awaiting_version && /^[[:space:]]+version:[[:space:]]/ {
+    in_setup && /^[[:space:]]+version:[[:space:]]/ {
       if ($2 != version) invalid=1
-      awaiting_version=0
+      inputs++
     }
-    END { exit (invalid || !actions || awaiting_version) }
-  ' || fail "$file_label must use setup action $setup_revision and release $crate_version in every example"
+    in_setup && /^[[:space:]]+version-file:[[:space:]]/ {
+      if ($2 != "barbican-version") invalid=1
+      inputs++
+    }
+    /^```/ { finish_setup() }
+    END { finish_setup(); exit (invalid || !actions) }
+  ' || fail "$file_label must use setup action $setup_revision with either $crate_version or barbican-version in every example"
 }
 for file in "$proof_action" README.md docs/user/verified-releases.md; do
   assert_contains "$file" "contents/scripts/install-barbican.sh?ref=$setup_revision" "matching reviewed standalone installer"

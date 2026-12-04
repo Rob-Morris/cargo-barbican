@@ -773,8 +773,10 @@ It is not a permanent policy exception.
 evidence, and suggested adoption steps. It can be run from an independently
 trusted binary when pinned setup is blocked. It does not execute Cargo or
 the repo's check runner. For a job-local installation pass the absolute version
-directory with `self status --install-dir <directory>`. Use the actual local
-and CI runs to confirm wiring.
+directory with `self status --install-dir <directory>`. The report compares
+this process’s executable path with the verified installation and lists runner
+prerequisites. To witness selection in a custom runner, log the verified path
+and invoke that same path for its gates. See the [custom comparison runner](integration.md#custom-comparison-runner).
 
 `cargo-barbican self upgrade <version>` installs one exact verified release
 and atomically updates the current repo's pin. It uses the existing attested
@@ -1318,6 +1320,6 @@ The command also validates configured test-runner policy and nextest aliases,
 but does not require the nextest executable. `Toolchain check: PASS` is scoped
 conformance evidence, not dependency approval or binary attestation.
 
-Pre-release, policy-check and verify already call this same internal owner;
-they retain their own checks. The standalone command serves diagnosis and CI
-composition, including fresh eligibility before post-gate PR evidence.
+Pre-release, policy-check and verify call the same internal owner. The
+standalone command supports diagnosis and CI composition. Generated workflows
+check conformance before the PR age gate and again before independent assessment.

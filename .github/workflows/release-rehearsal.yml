@@ -84,11 +84,20 @@ jobs:
         uses: ./.github/actions/check-release-install
         with:
           version: ${{ needs.candidate.outputs.baseline }}
+      - name: Write the reviewed baseline pin for the candidate action
+        env:
+          BASELINE: ${{ needs.candidate.outputs.baseline }}
+        run: |
+          if [ -e barbican-version ] || [ -L barbican-version ]; then
+            echo 'Rehearsal requires an unused barbican-version fixture path.' >&2
+            exit 1
+          fi
+          printf '%s\n' "$BASELINE" > barbican-version
       - name: Verify the action in the candidate checkout
         id: candidate_action
         uses: ./
         with:
-          version: ${{ needs.candidate.outputs.baseline }}
+          version-file: barbican-version
       - name: Require the candidate action to return the verified bytes
         env:
           EXPECTED: ${{ steps.install.outputs.executable }}

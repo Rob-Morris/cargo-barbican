@@ -346,7 +346,7 @@ fn policy_init_creates_minimal_scaffold_and_next_steps() {
     assert!(rendered.contains("- docs/dependency-reviews: created\n"));
     assert!(rendered.contains("- docs/dependency-reviews/README.md: created\n"));
     assert!(rendered.contains(
-        "Adoption guide: https://github.com/Rob-Morris/cargo-barbican/blob/v0.46.1/docs/user/adoption.md"
+        "Adoption guide: https://github.com/Rob-Morris/cargo-barbican/blob/v0.47.0/docs/user/adoption.md"
     ));
     assert!(rendered.contains("Review current dependencies"));
     assert!(stderr.is_empty());
@@ -369,7 +369,7 @@ fn policy_init_without_ci_does_not_emit_workflow() {
     assert!(!temp_dir.join(".github/workflows/barbican.yml").exists());
     let rendered = String::from_utf8(stdout).expect("stdout should be utf8");
     assert!(rendered.contains("self init --ci github"));
-    assert!(rendered.contains("blob/v0.46.1/docs/user/ci.md#pre-commit-hook"));
+    assert!(rendered.contains("blob/v0.47.0/docs/user/ci.md#pre-commit-hook"));
     assert!(stderr.is_empty());
 }
 
@@ -424,10 +424,10 @@ fn policy_init_ci_github_emits_enforcement_workflow() {
     );
     assert!(!workflow.contains("cargo barbican inventory --enforce"));
     assert!(workflow.contains("cargo install --locked"));
-    assert!(workflow.contains("version: 0.46.1"));
+    assert!(workflow.contains("version: 0.47.0"));
     assert!(
         workflow
-            .contains("uses: Rob-Morris/cargo-barbican@7d3cdd6217cda06d9551b78c319cb70b03a7eeee")
+            .contains("uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057")
     );
     assert!(!workflow.contains("cargo install --locked --git"));
     assert!(workflow.contains("cargo-deny@0.19.6"));
@@ -1021,8 +1021,10 @@ fn admission_comparative_scripts_dispatch_dependency_commands_from_candidate() {
     ] {
         let section = step(id);
         assert!(section.contains("working-directory: candidate"));
-        for prerequisite in ["evidence_toolchain", "base"] {
-            assert!(section.contains(&format!("steps.{prerequisite}.outcome == 'success'")));
+        if id == "assess" {
+            for prerequisite in ["evidence_toolchain", "base"] {
+                assert!(section.contains(&format!("steps.{prerequisite}.outcome == 'success'")));
+            }
         }
         let script = section
             .split("        run: |\n")
