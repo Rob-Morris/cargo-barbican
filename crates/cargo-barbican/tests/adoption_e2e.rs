@@ -5,6 +5,22 @@ use adoption_support::*;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
+use std::process::Command;
+
+fn inspect(fixture: &Fixture, stores: &Fixture, spec: &str) -> Command {
+    let rustup_home = std::env::var_os("RUSTUP_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap()).join(".rustup"));
+    let mut command = fixture.barbican(&["inspect", spec]);
+    // Inspect uses the user's default stores. Preserve access to the installed compiler.
+    command
+        .env("HOME", &stores.root)
+        .env("XDG_DATA_HOME", stores.path("data"))
+        .env("XDG_CACHE_HOME", stores.path("cache"))
+        .env("RUSTUP_HOME", rustup_home)
+        .env("CARGO_NET_OFFLINE", "false");
+    command
+}
 
 #[test]
 #[ignore = "required real scanner/network proof: run sh scripts/verify-adoption.sh"]
@@ -14,6 +30,7 @@ fn existing_family_extension_keeps_shared_review_and_independent_gates_authorita
         Ok("0.19.6")
     );
     let f = Fixture::new();
+    let stores = Fixture::new();
     let cargo_home = std::env::var_os("CARGO_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cargo"));
@@ -89,10 +106,7 @@ fn existing_family_extension_keeps_shared_review_and_independent_gates_authorita
         policy_before
     );
     let inspections = ["serde@1.0.228", "serde_core@1.0.228"].map(|spec| {
-        let output = f.run(
-            f.barbican(&["inspect", spec])
-                .env("CARGO_NET_OFFLINE", "false"),
-        );
+        let output = f.run(inspect(&f, &stores, spec).env("BARBICAN_FAMILY_SENTINEL", &sentinel));
         let evidence = rendered(&output);
         // These inherited reviewed artefacts have build scripts containing
         // process-execution IOCs; inspect must keep reporting those findings.
@@ -190,6 +204,7 @@ fn adoption_fixture_runs_real_scanner_before_explicit_execution() {
         "use the required runner; absence is not a skip"
     );
     let f = Fixture::new();
+    let stores = Fixture::new();
     let cargo_home = std::env::var_os("CARGO_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cargo"));
@@ -246,7 +261,8 @@ fn adoption_fixture_runs_real_scanner_before_explicit_execution() {
     );
 
     let age = run(&["age", "semver@1.0.28"]);
-    let inspection = run(&["inspect", "semver@1.0.28"]);
+    let inspection =
+        f.ok(inspect(&f, &stores, "semver@1.0.28").env("BARBICAN_ADOPTION_SENTINEL", &sentinel));
     let audit = run(&["audit"]);
     assert!(
         !sentinel.exists(),
