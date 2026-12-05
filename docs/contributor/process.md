@@ -159,8 +159,9 @@ Missing native prerequisites are failures, not silently skipped required proof.
 Run `python3 -B scripts/verify-native-comparison.py` for native dependency
 comparison qualification. It requires Rust 1.95.0, the same reviewed
 cargo-deny and cargo-audit, network access for its prepared fixture cache, and
-Git 2.45 or later. Set `BARBICAN_COMPARE_GIT` to the absolute path to a reviewed
-Git where the default lacks `--no-lazy-fetch`. The journey runs the exact Git
+a protected Git executable with `--no-lazy-fetch` support. The harness uses
+`/usr/bin/git` by default. If it lacks that option, set `BARBICAN_COMPARE_GIT`
+to the absolute path of an independently reviewed Git. The journey runs the exact Git
 baseline integration test, provisions a private cache for an authored fixture,
 and exercises the installer check and the real comparison-to-fixture-build
 wrapper. It also covers unavailable configuration, cancellation and explicit

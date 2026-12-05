@@ -82,8 +82,13 @@ export CARGO_TARGET_DIR="$fixture/build"
 
 
 def run(args, cwd, env=None, capture=False):
-    return subprocess.run(args, cwd=cwd, env=env, check=True, text=True,
-                          stdout=subprocess.PIPE if capture else None).stdout
+    try:
+        return subprocess.run(args, cwd=cwd, env=env, check=True, text=True,
+                              stdout=subprocess.PIPE if capture else None).stdout
+    except subprocess.CalledProcessError as error:
+        if error.stdout:
+            print(error.stdout, file=sys.stderr, end="")
+        raise
 
 
 def trusted_program(name):
@@ -235,8 +240,8 @@ def main():
     host = HOSTS.get((platform.system(), platform.machine()))
     if not host:
         raise SystemExit("comparison qualification requires macOS ARM64 or GNU Linux x86-64")
-    git_override = os.environ.get("BARBICAN_COMPARE_GIT")
-    git = Path(git_override).resolve(strict=True) if git_override else trusted_program("git")
+    # Hosted PATH may prefer a Git installed under a group-writable prefix.
+    git = Path(os.environ.get("BARBICAN_COMPARE_GIT") or "/usr/bin/git").resolve(strict=True)
     run([git, "--no-lazy-fetch", "--version"], ROOT)
     deny, audit = trusted_program("cargo-deny"), trusted_program("cargo-audit")
     run(["sh", "scripts/check_vendored_source.sh"], ROOT)
