@@ -99,7 +99,8 @@ pub use metadata::{
     CargoMetadata, CargoMetadataError, MetadataDependencyPath, MetadataDirectDependency,
     MetadataPackageSurfaces, MetadataRequirementEdge, default_member_doctest_packages,
     package_surfaces, package_surfaces_for_identity, parse_cargo_metadata, requirement_edges_onto,
-    select_package_id, shortest_workspace_dependency_path, workspace_direct_dependencies,
+    select_package_id, shortest_workspace_dependency_path, validate_comparison_graph,
+    workspace_direct_dependencies,
 };
 pub use pick::{
     PickError, PickExcludedVersion, PickExclusionReason, PickSelection, PickSpec, PickSpecError,

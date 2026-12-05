@@ -21,12 +21,13 @@ use crate::command_runner::CommandRunner;
 use super::loaders::load_lockfile_text_from_path;
 use super::{
     CommandError, NativeDelegatedIgnore, check_review_record_paths, escape_render_field,
-    load_config, load_manifest_texts_from_root, load_native_delegated_ignores,
-    load_reviewed_targets, parse_manifest_requirements, read_optional_text_no_symlink,
+    load_config, load_native_delegated_ignores, load_reviewed_targets, parse_manifest_requirements,
+    read_optional_text_no_symlink,
 };
 
 pub(super) fn run_inventory<R: CommandRunner + ?Sized>(
     current_dir: &Path,
+    manifests: super::loaders::ManifestSource<'_>,
     runner: &R,
     now: OffsetDateTime,
     enforce: bool,
@@ -43,7 +44,7 @@ pub(super) fn run_inventory<R: CommandRunner + ?Sized>(
             path: "Cargo.lock".to_owned(),
             source,
         })?;
-    let manifest_texts = load_manifest_texts_from_root(current_dir)?;
+    let manifest_texts = manifests.texts(current_dir)?;
     let manifest_requirements = parse_manifest_requirements(&manifest_texts)?;
     let workspace_requirements = parse_workspace_requirements(&manifest_texts)?;
     let workspace_packages = parse_workspace_packages(&manifest_texts)?;

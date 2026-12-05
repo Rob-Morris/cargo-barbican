@@ -17,8 +17,20 @@ pub(crate) const STREAM_LIMIT: u64 = 8 * 1024 * 1024;
 pub(crate) const FILE_LIMIT: u64 = MAX_FILE_BYTES;
 pub(crate) type Result<T> = std::result::Result<T, String>;
 
+#[derive(Default)]
+struct SignalRegistrations(Vec<signal_hook::SigId>);
+
+impl Drop for SignalRegistrations {
+    fn drop(&mut self) {
+        for id in self.0.drain(..) {
+            signal_hook::low_level::unregister(id);
+        }
+    }
+}
+
 pub(crate) struct Budget {
     pub cancelled: Arc<AtomicBool>,
+    _signals: SignalRegistrations,
     deadline: Option<Instant>,
     captured: AtomicU64,
     materialised: AtomicU64,
@@ -28,12 +40,16 @@ pub(crate) struct Budget {
 impl Budget {
     pub fn new(register_signals: bool) -> Result<Self> {
         let cancelled = Arc::new(AtomicBool::new(false));
+        let mut signals = SignalRegistrations::default();
         if register_signals {
             for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
-                signal_hook::flag::register(signal, cancelled.clone()).map_err(err)?;
+                signals
+                    .0
+                    .push(signal_hook::flag::register(signal, cancelled.clone()).map_err(err)?);
             }
         }
         Ok(Self {
+            _signals: signals,
             cancelled,
             deadline: Some(
                 Instant::now() + Duration::from_secs(COLLECTION_DEADLINE_SECONDS as u64),
@@ -46,6 +62,7 @@ impl Budget {
     }
     pub fn native(cancelled: Arc<AtomicBool>) -> Self {
         Self {
+            _signals: SignalRegistrations::default(),
             cancelled,
             deadline: None,
             captured: AtomicU64::new(0),
@@ -142,7 +159,7 @@ fn identity(metadata: &fs::Metadata) -> (u64, u64, u32, u64) {
         metadata.len(),
     )
 }
-fn protected_ancestors(path: &Path) -> Result<()> {
+pub(crate) fn protected_ancestors(path: &Path) -> Result<()> {
     let uid = crate::private_store::effective_owner()?;
     let mut child: Option<std::fs::Metadata> = None;
     for part in path.ancestors() {
@@ -375,4 +392,72 @@ pub(crate) fn run_git_bounded<S: AsRef<OsStr>>(
     ];
     bounded.extend(args.iter().map(|arg| arg.as_ref().to_owned()));
     run(&shell, &bounded, cwd, environment, budget)
+}
+
+pub(crate) fn capture_native_evaluator(path: &Path, budget: &Budget) -> Result<Executable> {
+    if fs::symlink_metadata(path)
+        .map_err(err)?
+        .file_type()
+        .is_symlink()
+    {
+        return Err("qualified evaluator cannot be a symlink or rustup proxy; select an absolute direct native executable".into());
+    }
+    let executable = Executable::capture(path, budget)?;
+    require_native_executable(&executable.path)?;
+    Ok(executable)
+}
+pub(crate) fn native_host() -> Result<String> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => Ok("aarch64-apple-darwin".into()),
+        ("linux", "x86_64") => Ok("x86_64-unknown-linux-gnu".into()),
+        _ => Err("unqualified native Cargo tool host".into()),
+    }
+}
+pub(crate) fn require_native_executable(path: &Path) -> Result<()> {
+    let mut prefix = [0u8; 4];
+    File::open(path)
+        .map_err(|e| e.to_string())?
+        .read_exact(&mut prefix)
+        .map_err(|e| e.to_string())?;
+    if prefix != *b"\x7fELF"
+        && prefix != [0xcf, 0xfa, 0xed, 0xfe]
+        && prefix != [0xfe, 0xed, 0xfa, 0xcf]
+    {
+        return Err("consumer executable uses an unqualified shim or executable encoding".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn evaluator_version(
+    executable: &Executable,
+    args: &[&str],
+    cwd: &Path,
+    env: &BTreeMap<OsString, OsString>,
+    budget: &Budget,
+) -> Result<String> {
+    let output = run(executable, args, cwd, env, budget)?;
+    if !output.status.success() {
+        return Err("trusted evaluator identity probe failed".into());
+    }
+    String::from_utf8(output.stdout).map_err(err)
+}
+
+pub(crate) fn qualify_native_version(observed: &str, program: &str, host: &str) -> Result<()> {
+    let commit = match program {
+        "cargo" => "f2d3ce0bd7f24a49f8f72d9000448f8838c4e850",
+        "rustc" | "rustdoc" => "59807616e1fa2540724bfbac14d7976d7e4a3860",
+        _ => return Err("unknown native evaluator".into()),
+    };
+    if observed.starts_with(&format!("{program} 1.95.0 "))
+        && observed.lines().any(|line| line == format!("host: {host}"))
+        && observed
+            .lines()
+            .any(|line| line == format!("commit-hash: {commit}"))
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "unqualified {program} version or native host; exact 1.95.0 native tuple required"
+        ))
+    }
 }

@@ -232,17 +232,4 @@ pub(super) fn output_path(root: &Path, name: &str) -> Result<PathBuf> {
     Ok(root.join("bin").join(name))
 }
 
-pub(super) fn require_native_executable(path: &Path) -> Result<()> {
-    let mut prefix = [0u8; 4];
-    File::open(path)
-        .map_err(|e| e.to_string())?
-        .read_exact(&mut prefix)
-        .map_err(|e| e.to_string())?;
-    if prefix != *b"\x7fELF"
-        && prefix != [0xcf, 0xfa, 0xed, 0xfe]
-        && prefix != [0xfe, 0xed, 0xfa, 0xcf]
-    {
-        return Err("consumer executable uses an unqualified shim or executable encoding".into());
-    }
-    Ok(())
-}
+pub(super) use crate::controlled_process::require_native_executable;

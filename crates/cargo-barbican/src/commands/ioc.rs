@@ -223,7 +223,7 @@ fn run_inner(
     match &cli.command {
         Command::Ioc {
             command: IocCommand::Check(args),
-        } => check(&ctx, args, now, stdout, stderr),
+        } => check(&ctx, args, now, stdout, stderr).map(super::CheckOutcome::exit_code),
         Command::Ioc {
             command: IocCommand::Review(args),
         } => {
@@ -295,7 +295,7 @@ fn check(
     now: OffsetDateTime,
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
-) -> Result<ExitCode> {
+) -> Result<super::CheckOutcome> {
     let checker = crate::controlled_process::Executable::capture(
         &std::env::current_exe().map_err(err)?,
         &ctx.budget,
@@ -377,10 +377,12 @@ fn check(
         }
         AuditOutputFormat::Text => render(&public, stdout)?,
     }
-    Ok(if passed {
-        ExitCode::SUCCESS
+    Ok(if !public.inspection.errors.is_empty() {
+        super::CheckOutcome::Unavailable
+    } else if passed {
+        super::CheckOutcome::Passed
     } else {
-        ExitCode::from(1)
+        super::CheckOutcome::Rejected
     })
 }
 
@@ -393,8 +395,17 @@ pub(crate) fn gate(
     stderr: &mut dyn Write,
 ) -> Result<ExitCode> {
     let ctx = Context::capture(current, Some(current), data, cache)?;
+    gate_outcome(&ctx, now, stdout, stderr).map(super::CheckOutcome::exit_code)
+}
+
+pub(crate) fn gate_outcome(
+    ctx: &Context,
+    now: OffsetDateTime,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> Result<super::CheckOutcome> {
     check(
-        &ctx,
+        ctx,
         &IocCheckArgs {
             specs: vec![],
             git: None,

@@ -1,7 +1,4 @@
 pub(crate) use crate::controlled_process::*;
-use std::collections::BTreeMap;
-use std::ffi::OsString;
-use std::fs;
 use std::path::{Path, PathBuf};
 #[derive(Debug, Clone)]
 pub(crate) struct Evaluator {
@@ -43,31 +40,17 @@ impl Evaluator {
             None
         };
         let environment = base_environment(scratch, scratch, &rustc.path);
-        let cargo_version = version(&cargo, &["-vV"], scratch, &environment, budget)?;
-        let rustc_version = version(&rustc, &["-vV"], scratch, &environment, budget)?;
-        if !cargo_version
-            .lines()
-            .any(|line| line == "commit-hash: f2d3ce0bd7f24a49f8f72d9000448f8838c4e850")
-            || !rustc_version
-                .lines()
-                .any(|line| line == "commit-hash: 59807616e1fa2540724bfbac14d7976d7e4a3860")
-            || !cargo_version.starts_with("cargo 1.95.0 ")
-            || !rustc_version.starts_with("rustc 1.95.0 ")
-            || !rustc_version
-                .lines()
-                .any(|line| line == format!("host: {host}"))
-            || !cargo_version
-                .lines()
-                .any(|line| line == format!("host: {host}"))
-        {
-            return Err("unqualified Cargo/rustc version or native host; exact 1.95.0 native tuple required".into());
-        }
-        let deny_version = version(&deny, &["--version"], scratch, &environment, budget)?;
+        let cargo_version = evaluator_version(&cargo, &["-vV"], scratch, &environment, budget)?;
+        let rustc_version = evaluator_version(&rustc, &["-vV"], scratch, &environment, budget)?;
+        qualify_native_version(&cargo_version, "cargo", &host)?;
+        qualify_native_version(&rustc_version, "rustc", &host)?;
+        let deny_version = evaluator_version(&deny, &["--version"], scratch, &environment, budget)?;
         if deny_version.split_whitespace().take(2).collect::<Vec<_>>() != ["cargo-deny", "0.19.6"] {
             return Err("unqualified cargo-deny; trusted 0.19.6 required".into());
         }
         if let Some(audit) = &audit {
-            let audit_version = version(audit, &["--version"], scratch, &environment, budget)?;
+            let audit_version =
+                evaluator_version(audit, &["--version"], scratch, &environment, budget)?;
             if audit_version.split_whitespace().take(2).collect::<Vec<_>>()
                 != ["cargo-audit", "0.22.1"]
             {
@@ -95,25 +78,6 @@ impl Evaluator {
         Ok(())
     }
 }
-fn capture_native_evaluator(path: &Path, budget: &Budget) -> Result<Executable> {
-    if fs::symlink_metadata(path)
-        .map_err(err)?
-        .file_type()
-        .is_symlink()
-    {
-        return Err("qualified evaluator cannot be a symlink or rustup proxy; select an absolute direct native executable".into());
-    }
-    let executable = Executable::capture(path, budget)?;
-    super::output_files::require_native_executable(&executable.path)?;
-    Ok(executable)
-}
-pub(crate) fn native_host() -> Result<String> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => Ok("aarch64-apple-darwin".into()),
-        ("linux", "x86_64") => Ok("x86_64-unknown-linux-gnu".into()),
-        _ => Err("unqualified native Cargo tool host".into()),
-    }
-}
 fn lookup_trusted(name: &str) -> Result<PathBuf> {
     let path = std::env::var_os("PATH").ok_or("PATH unavailable for trusted scanner discovery")?;
     for directory in std::env::split_paths(&path) {
@@ -129,23 +93,11 @@ fn lookup_trusted(name: &str) -> Result<PathBuf> {
         "trusted {name} unavailable; provision the evaluator separately before tool review"
     ))
 }
-fn version(
-    executable: &Executable,
-    args: &[&str],
-    cwd: &Path,
-    env: &BTreeMap<OsString, OsString>,
-    budget: &Budget,
-) -> Result<String> {
-    let output = run(executable, args, cwd, env, budget)?;
-    if !output.status.success() {
-        return Err("trusted evaluator identity probe failed".into());
-    }
-    String::from_utf8(output.stdout).map_err(err)
-}
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+    use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::Ordering;
     #[test]

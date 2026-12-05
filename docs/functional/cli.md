@@ -779,6 +779,39 @@ cargo barbican gatehouse policy-check
     Consumers own execution-cache identity. Use gatehouse pre-release for the
     full release gate; generated CI keeps that default.
 
+cargo-barbican --repo ROOT gatehouse compare --base-ref COMMIT --policy-dir DIR
+    --toolchain-bin DIR --cargo-home DIR --cargo-deny FILE [--cargo-audit FILE]
+    [--git FILE] [--ioc] [--format text|json]
+    Produce pre-build comparative evidence for an already-resolved workspace.
+    Start the already verified direct checker. Governance and exact baseline
+    checks precede ordinary Cargo discovery. `COMMIT` is the full, available
+    Git commit ID. The baseline lockfile and manifests come from that commit.
+    The protected external `--policy-dir` supplies the comparison authority.
+    The applicable candidate inputs must match its approved policy and review
+    bytes. The evaluator, cache and scanner flags refer to pre-provisioned
+    trusted local inputs. Unsupported or unavailable prerequisites fail closed.
+    The workflow reuses the age, inventory, audit, strict assessment and pin
+    owners. Explicit `--ioc` additionally checks the exact external lock
+    sources. After an ordinary rejection, safe independent checks can add
+    evidence while the rejection remains binding. Observed cancellation stops
+    later work. The workflow dispatches no builds or tests. See the
+    [consumer guide](../user/comparison.md) for setup and scope.
+
+    JSON writes one schema 1 report to stdout for a parsed invocation.
+    Its `operation` is `gatehouse-compare`. `outcome` is `passed`, `rejected`,
+    `unavailable`, `error` or `cancelled`. `stages` contains ordered `id`,
+    `status` and `reason` fields, with `skipped` for stages that did not run.
+    `baseline`, `candidate`, `policy`, `checker`, `evaluator` and `coverage`
+    describe this invocation. `baseline` carries `requested_commit`, the
+    resolved `commit` and input identities. Their unavailable observations
+    are null.
+    Coverage identifies limits including previously locked feature activation,
+    mutable workspace source and build/test. Do not consume human diagnostics
+    as structured evidence. Both exit 0 and `passed` are needed for a consumer
+    to proceed under its own execution policy. Observed cancellation exits 130
+    when the process can report it. It can arrive after the JSON has been
+    written. A missing report is failed evidence.
+
 cargo barbican gatehouse pre-release
     Run the standard pre-release supply-chain workflow over the current Rust
     workspace. The workflow is fail-fast and runs, in order:
@@ -823,7 +856,7 @@ cargo barbican gatehouse candidate [--preserve-sandbox] <crate@version>
 
 cargo barbican self init [--toolchain <exact-channel>] [--ci <system>]
   [--barbican-version <exact-version>]
-    [--ci-bootstrap CONFIG.json] [--pre-commit-hook]
+    [--ci-bootstrap CONFIG.json | --ci-comparison CONFIG.json] [--pre-commit-hook]
     Create the explicit policy scaffold for adopting cargo-barbican in a repo.
     It creates missing:
     - `barbican.toml`
@@ -850,7 +883,7 @@ cargo barbican self init [--toolchain <exact-channel>] [--ci <system>]
     locations or existing scaffold ancestors fail closed rather than being
     followed or overwritten.
     `--ci <system>` additionally emits a CI workflow. The only supported value
-    is `github`. Without toolchain admission enabled, it writes
+    is `github`. With default selection and toolchain admission disabled, it writes
     `.github/workflows/barbican.yml`: a workflow that downloads the exact
     verified Barbican release, installs cargo-deny and cargo-audit with
     `--locked`, pins its actions by full commit SHA, fetches the locked
@@ -886,6 +919,19 @@ cargo barbican self init [--toolchain <exact-channel>] [--ci <system>]
     actor/event execution policies are optional defence in depth, and this run
     is not an automatic required check on the candidate SHA. Follow the exact
     provider and approval setup in `docs/user/ci.md#maintainer-dispatched-admission`.
+    Explicit `--ci-comparison CONFIG.json` selects a separate evidence-only
+    controller at `.github/workflows/barbican-comparison.yml`. It requires
+    `--ci github` and conflicts with `--ci-bootstrap`. Direct dispatch resolves
+    the root and relative profile path before Cargo. A valid Rust 1.95.0 pin
+    and governance compatible with comparison are required. Existing workflow
+    files are preserved. An existing comparison workflow causes exit 1 and
+    the intended contents are printed. The strict schema 1 config binds the
+    controller tag, provider and policy repositories and full commits, runner
+    (macos-26 or ubuntu-24.04), stable checker version, native SHA-256 and
+    explicit IOC boolean. A protected maintainer dispatches full head and base
+    commits. The controller verifies exact inputs, native exit and matching
+    schema 1 evidence. An independent protected runner authorises any build.
+    See `docs/user/ci.md#maintainer-dispatched-comparison`.
     For Windows, see the project-level Platform Support posture in
     `docs/architecture/overview.md`; until full Windows support lands, run
     from trusted checkouts without junctions in scaffold paths.
@@ -1534,6 +1580,52 @@ guidance, and the release-age override and `CARGO_BARBICAN_CRATES_IO_BASE_URL`
 provenance notes — is not a stable parse target and may change wording or
 formatting between versions. Match on the tokens and JSON schema above and the
 exit code, not on other output text.
+
+### Gatehouse comparison schema 1
+
+`gatehouse compare --format json` emits a single object with `schema_version`
+equal to `1`, `operation` equal to `gatehouse-compare`, and `outcome` equal to
+`passed`, `rejected`, `unavailable`, `error`, or `cancelled`. `stages` contains
+the following IDs in order, including skipped stages.
+
+| Stage IDs | What the stages establish |
+| --- | --- |
+| `root`, `baseline` | Candidate inputs and the exact local baseline commit and inputs. |
+| `policy`, `evaluator`, `metadata` | Independent policy correspondence, evaluator identity and admissible resolved graph. |
+| `age`, `inventory`, `audit`, `assess`, `pins` | Applicable policy evidence and verdicts. |
+| `ioc` | Optional additional exact locked-source inspection. |
+| `custody`, `verify` | Final identity recheck and the explicit omission of build and test. |
+
+Each stage has `id`, `status` and `reason` strings. Stage status may also be
+`skipped`. The shared reasons are `ok`, `policy_rejected`,
+`evidence_unavailable`, `cancelled`, `budget_exhausted`, `not_requested`,
+`evidence_only` and `prerequisite_failed`. Prerequisite-specific reasons include
+`invalid_root`, `candidate_inputs_unavailable`, `exact_baseline_unavailable`,
+`policy_mismatch`, `policy_unavailable`, `registry_not_qualified`,
+`installed_admission_unqualified`, `required_scanner_missing`,
+`scanner_config_unqualified`, `candidate_checker`, `checker_pin_mismatch`,
+`toolchain_pin_unqualified`, `evaluator_unqualified`, `metadata_unavailable`,
+`inputs_changed` and `signal_setup_failed`. A consumer can use `status` and
+exit status to handle a reason it does not recognise. Ordinary failures retain
+the first blocking status even when independent stages complete. Cancellation
+stops further work.
+
+| Field | Values |
+| --- | --- |
+| `baseline` | `requested_commit`, `commit` and `inputs`. Each is null until available. |
+| `candidate`, `baseline.inputs` | Null or `lock_sha256`, `manifests_sha256` and integer `manifest_count`. |
+| `policy` | Null or `source` and `sha256` for the checked policy input set. |
+| `checker` | Running `version` and optional `sha256`, `configured_version` and `pin_source`. |
+| `evaluator` | Null or `host`, `version`, `cargo_sha256`, `rustc_sha256`, `rustdoc_sha256`, `cargo_deny_version`, `cargo_deny_sha256`, `cargo_audit_version` and `cargo_audit_sha256`. Audit identity fields are null when absent. |
+| `coverage` | Nullable `metadata` and `scanner` scope, boolean `ioc_requested`, `registry`, `build`, boolean `execution_authorized`, `assessment`, `advisory_database`, `cargo_cache_source_bytes`, `previously_locked_feature_activation` and `mutable_workspace_source`. |
+
+Observed `metadata` records `locked` and `frozen` booleans, `features` and
+`target_filter`. `scanner` carries the evaluated cargo-deny scope with
+`all-features`, `no-default-features`, `features` and `targets`.
+`advisory_database` describes its `source` and `freshness`. The SHA-256 fields
+use lowercase hexadecimal. `execution_authorized` is false. Treat a missing
+or malformed document, unsupported schema, nonzero process status, or
+non-passing outcome as failed evidence.
 
 ## Stream discipline
 

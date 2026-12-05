@@ -110,6 +110,7 @@ current implemented surface is:
 - `cargo barbican gatehouse candidate`
 - `cargo barbican gatehouse pre-release`
 - `cargo barbican gatehouse policy-check`
+- `cargo barbican gatehouse compare`
 - `cargo barbican toolchain check`
 - Direct trusted `cargo-barbican toolchain review`, `accept`, `install`,
   `adopt`, `installation-check`, `admission-check`, `activate` and

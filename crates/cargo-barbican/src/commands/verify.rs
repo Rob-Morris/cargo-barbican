@@ -77,6 +77,7 @@ where
 {
     let pin_check_exit = enforce_required_reviewed_targets(
         current_dir,
+        super::loaders::ManifestSource::Checkout,
         toolchain_preflight.cargo_configs(),
         "verify",
         stdout,

@@ -30,6 +30,7 @@ pub(crate) fn policy_init_root(cli: &Cli, current: &Path) -> Result<Option<PathB
     let Some(crate::cli::PolicyInitArgs {
         ci: Some(_),
         ci_bootstrap,
+        ci_comparison,
         ..
     }) = cli.policy_init_args()
     else {
@@ -48,7 +49,7 @@ pub(crate) fn policy_init_root(cli: &Cli, current: &Path) -> Result<Option<PathB
                 .and_then(|text| barbican::BarbicanConfig::from_toml_str(text).ok())
                 .is_none()
         });
-    if ci_bootstrap.is_some() || malformed_current {
+    if ci_bootstrap.is_some() || ci_comparison.is_some() || malformed_current {
         return repo::scaffold_root(&root).map(Some);
     }
     Ok(repo::discover(current, cli.repo.as_deref())?

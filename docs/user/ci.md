@@ -14,6 +14,9 @@ The ordinary workflow installs Rust before conformance checks, after verified
 checker setup. Native admission has a narrower qualified host/evaluator
 matrix than the existing general gate.
 
+For a pre-build assessment of an exact PR head and base, use the opt-in
+[maintainer-dispatched comparison](#maintainer-dispatched-comparison).
+
 ## Why pull-request and scheduled runs differ
 
 `cargo barbican pin check` evaluates checked-in reviewed-target policy.
@@ -44,7 +47,7 @@ steps:
   - id: barbican
     uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
     with:
-      version: 0.47.1
+      version: 0.48.0
 ```
 
 Use the exact `steps.barbican.outputs.executable` for checker commands. Pin and
@@ -53,7 +56,7 @@ remains an explicit alternative. Use the already trusted stable Rust 1.95.0
 compiler:
 
 ```sh
-cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.47.1
+cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.48.0
 cargo install --locked cargo-deny@0.19.6 cargo-audit@0.22.1
 ```
 
@@ -109,6 +112,108 @@ verified version root at `$tools_root/barbican`. Provision the exact release
 approved by the protected checkout. The generated controller checks the
 installation before invoking that checker and supplies the approved pin to
 the gates. The existing provider route remains available for unpinned repos.
+
+## Maintainer-dispatched comparison
+
+Use this profile to collect pre-build evidence for an exact PR head and base.
+A trusted maintainer chooses the controller, provider and approved policy
+before evaluating candidate files. The run belongs to the controller ref.
+Automatic required checks on the PR head and control of other workflows
+require separate platform integration.
+
+From a trusted workspace root, use the direct, independently verified binary.
+
+```sh
+"$BARBICAN" self init --ci github --ci-comparison /reviewed/comparison.json
+```
+
+The generator writes `.github/workflows/barbican-comparison.yml`. Review it
+before activating it. An existing file at that path blocks generation and the
+command prints the proposed workflow for manual reconciliation. Existing
+ordinary and compiler-admission workflows stay under the consumer's control.
+Compiler or installed-tool admission requires its own qualified path.
+
+The configuration has the following shape. Replace every example identity
+with independently reviewed values. The digest covers the actual native
+checker executable for the selected host. This profile requires v0.48.0
+or a later release that supports `gatehouse compare`. Independently verify
+the chosen version and approve its exact digest before enabling the profile.
+
+```json
+{
+  "schema_version": 1,
+  "controller_tag": "barbican-compare-v1",
+  "provider_repository": "example/trusted-tools",
+  "provider_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "approved_repository": "example/approved-policy",
+  "approved_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "runner": "macos-26",
+  "checker_version": "1.2.3",
+  "checker_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "ioc": false
+}
+```
+
+Select `macos-26` for macOS ARM64 or `ubuntu-24.04` for Linux x86-64.
+Use a fresh hosted runner. Source repositories must be readable with the
+dispatch job's read-only repository token. A public provider can serve private
+consumers. Cross-repository private access needs separate operator setup
+outside this profile.
+
+**Provider contract.** At the pinned provider commit, the regular file
+`provision-comparison.sh` receives one argument, a new private directory.
+It runs from the provider checkout before the approved and candidate
+checkouts. Provision the following physical paths within that directory,
+using only the provider's reviewed tool identities and source snapshots.
+
+| Path | Provider responsibility |
+| --- | --- |
+| `bin/cargo-barbican` | Install and independently verify the exact compare-capable checker. For a binary release, use the reviewed installer and its offline identity check. The controller checks the approved executable SHA-256 before launch. |
+| `bin/git` | Supply a reviewed native Git supporting `--no-replace-objects`, `--no-lazy-fetch` and literal object resolution. |
+| `rust/` | Supply the native Rust 1.95.0 distribution including physical Cargo, rustc and rustdoc binaries in `rust/bin` and matching sysroot libraries. |
+| `bin/cargo-deny`, optional `bin/cargo-audit` | Provision reviewed cargo-deny 0.19.6 and, when approved policy requires it, cargo-audit 0.22.1. |
+| `cargo-home/` | Supply a protected Cargo home with the required locked inputs and advisory databases, including the approved database revision and freshness. Frozen metadata and offline scanner evaluation refuse missing cache inputs. |
+| `data/`, `cache/` | Independent private IOC stores when IOC is enabled. The checker may create missing stores. Use the approved cache and source custody rules for the exact locked external sources. |
+
+Place the complete approved policy and its referenced records at the root of
+the pinned approval checkout. Where the consumer has a `barbican-version`
+file, include the matching approved pin. The protected profile always checks
+its own checker version and digest. Set `ioc` in the reviewed profile. A
+value of `true` requires a passing `ioc` stage and blocks on unavailable
+coverage or an unreviewed finding. Changing a dispatch input cannot turn
+this requirement off.
+
+**Dispatch.** Review the generated workflow, its action pins, and the provider
+and approval revisions. Ensure the workflow exists on the default branch.
+Create the reviewed controller tag at its exact commit and enforce tag
+creation, update and deletion restrictions externally. Limit dispatch to
+trusted maintainers. Verify the PR head and intended comparison base directly
+against the forge, and check that both Git objects will be available in the
+candidate checkout. Dispatch from the reviewed, protected immutable tag.
+
+```sh
+gh workflow run barbican-comparison.yml --ref barbican-compare-v1 \
+  -f candidate_sha="$VERIFIED_PR_HEAD" -f base_sha="$VERIFIED_PR_BASE"
+```
+
+The controller checks the exact checkout heads, clean worktrees, local base
+object and checker digest before and after a successful comparison. It
+requires native exit zero and a single passing schema 1 report with the
+expected baseline, checker, evaluator, stage coverage and IOC choice. It
+retains checker output for diagnosis. A failure, missing evidence or
+cancellation stops any handoff.
+
+**Build handoff.** The separately protected isolated runner must obtain fresh
+authority for the same candidate, base, policy revision, provider and
+checker/evaluator identities. Run the comparison immediately before the
+isolated build, or establish equivalent trusted custody across the handoff.
+Require both native success and matching complete evidence. Recheck the
+current PR head and intended base before acting on them. Separately approve
+workspace code, feature and target selection, the test runner and other
+inputs outside comparison coverage. Apply the runner's isolation to the
+first execution. Downloading a diagnostic artifact cannot grant build
+authority. Qualify the actual consumer runner on each intended host before
+using it for execution. [Comparison setup and runner conformance](comparison.md)
 
 ## Maintainer-dispatched admission
 
@@ -265,7 +370,7 @@ after a test-gate failure; consumers still need their own deployment review.
 ## Worked example
 
 ```yaml
-# Synced from cargo-barbican v0.47.1
+# Synced from cargo-barbican v0.48.0
 #
 # cargo-barbican CI enforcement gate.
 #
@@ -315,7 +420,7 @@ jobs:
         name: Set up the exact verified Barbican release
         uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
         with:
-          version: 0.47.1
+          version: 0.48.0
       - id: toolchain
         name: Install the pinned Rust toolchain
         # Reads rust-toolchain.toml; pin your toolchain there for reproducible gates.
@@ -481,7 +586,7 @@ jobs:
       - id: barbican
         uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
         with:
-          version: 0.47.1
+          version: 0.48.0
       - run: rustup toolchain install
       - run: cargo install --locked cargo-deny@0.19.6 cargo-audit@0.22.1
       - run: cargo fetch --locked
@@ -569,7 +674,7 @@ copy only to an absent destination:
 
 ```sh
 barbican_source=$(mktemp -d) &&
-git clone --depth 1 --branch v0.47.1 \
+git clone --depth 1 --branch v0.48.0 \
   https://github.com/Rob-Morris/cargo-barbican "$barbican_source/upstream" &&
 cat "$barbican_source/upstream/templates/hooks/pre-commit"
 ```

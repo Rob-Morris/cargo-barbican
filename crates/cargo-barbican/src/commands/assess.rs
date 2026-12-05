@@ -72,21 +72,7 @@ where
     C: CratesIoClient + ?Sized,
     R: CommandRunner + ?Sized,
 {
-    let config = load_config(current_dir)?;
-    let minimum_days = min_age_days.unwrap_or(config.release_age.minimum_days);
-    let reviewed_targets =
-        load_reviewed_targets(current_dir, Path::new(REVIEWED_TARGETS_CONFIG_FILE))?;
-    let reviewed_execution_surface_allowances = reviewed_targets
-        .as_ref()
-        .map(|reviewed_targets| reviewed_targets.execution_surface_allowances())
-        .unwrap_or_default();
-    let mut review_record_statuses = ReviewRecordStatusCache::new(current_dir);
-    let reviewed_release_age_exceptions = reviewed_targets
-        .as_ref()
-        .map(|reviewed_targets| {
-            collect_reviewed_release_age_exceptions(reviewed_targets, &mut review_record_statuses)
-        })
-        .unwrap_or_default();
+    let policy = AssessmentPolicy::capture(current_dir, min_age_days)?;
     let base_root = base_dir.map(|base_dir| current_dir.join(base_dir));
     let current_lockfile = match load_current_lockfile(current_dir, lockfile) {
         Ok(lockfile) => lockfile,
@@ -154,15 +140,98 @@ where
         Ok(metadata) => metadata,
         Err(error) => return fail(stderr, format!("cargo metadata: {error}")),
     };
-    let report = barbican::assess_rust_update_at(
+    Ok(assess_inputs(
         client,
+        policy,
         &current_lockfile,
         &base_lockfile,
         &current_manifests,
         &base_manifests,
         &metadata,
+        policy_mode,
+        false,
+        now,
+        stdout,
+        stderr,
+    )?
+    .exit_code())
+}
+
+pub(super) struct AssessmentPolicy<'a> {
+    minimum_days: u64,
+    high_scrutiny: barbican::HighScrutinyConfig,
+    reviewed_execution_surface_allowances: Vec<ReviewedExecutionSurfaceAllowance>,
+    review_record_statuses: ReviewRecordStatusCache<'a>,
+    reviewed_release_age_exceptions: super::ReviewedReleaseAgeExceptions,
+}
+impl<'a> AssessmentPolicy<'a> {
+    pub(super) fn capture(
+        current_dir: &'a Path,
+        min_age_days: Option<u64>,
+    ) -> Result<Self, CommandError> {
+        let config = load_config(current_dir)?;
+        let minimum_days = min_age_days.unwrap_or(config.release_age.minimum_days);
+        let reviewed_targets =
+            load_reviewed_targets(current_dir, Path::new(REVIEWED_TARGETS_CONFIG_FILE))?;
+        let reviewed_execution_surface_allowances = reviewed_targets
+            .as_ref()
+            .map(|reviewed_targets| reviewed_targets.execution_surface_allowances())
+            .unwrap_or_default();
+        let mut review_record_statuses = ReviewRecordStatusCache::new(current_dir);
+        let reviewed_release_age_exceptions = reviewed_targets
+            .as_ref()
+            .map(|reviewed_targets| {
+                collect_reviewed_release_age_exceptions(
+                    reviewed_targets,
+                    &mut review_record_statuses,
+                )
+            })
+            .unwrap_or_default();
+        Ok(Self {
+            minimum_days,
+            high_scrutiny: config.high_scrutiny,
+            reviewed_execution_surface_allowances,
+            review_record_statuses,
+            reviewed_release_age_exceptions,
+        })
+    }
+}
+
+pub(super) fn assess_inputs<C: CratesIoClient + ?Sized>(
+    client: &C,
+    policy: AssessmentPolicy<'_>,
+    current_lockfile: &barbican::Lockfile,
+    base_lockfile: &barbican::Lockfile,
+    current_manifests: &[barbican::CargoManifestDependency],
+    base_manifests: &[barbican::CargoManifestDependency],
+    metadata: &barbican::CargoMetadata,
+    policy_mode: AssessPolicyMode,
+    require_surface_approval: bool,
+    now: OffsetDateTime,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> Result<super::CheckOutcome, CommandError> {
+    let AssessmentPolicy {
         minimum_days,
-        &config.high_scrutiny,
+        mut high_scrutiny,
+        reviewed_execution_surface_allowances,
+        mut review_record_statuses,
+        reviewed_release_age_exceptions,
+    } = policy;
+    if require_surface_approval {
+        high_scrutiny.build_rs_changes = true;
+        high_scrutiny.proc_macro_changes = true;
+        high_scrutiny.native_sys_crates = true;
+    }
+    let report = barbican::assess_rust_update_at(
+        client,
+        current_lockfile,
+        base_lockfile,
+        current_manifests,
+        base_manifests,
+        metadata,
+        minimum_days,
+        &high_scrutiny,
         &reviewed_execution_surface_allowances,
         reviewed_release_age_exceptions.honoured(),
         now,
@@ -186,7 +255,8 @@ where
                 allowed_surface.spec(),
                 allowed_surface.review_record()
             ),
-        );
+        )
+        .map(|_| super::CheckOutcome::Rejected);
     }
 
     // Every age_violations() entry is by construction a TooFresh outcome; classify it
@@ -203,7 +273,8 @@ where
         return fail(
             stderr,
             render_incomplete_release_age_exception_review_record(exception),
-        );
+        )
+        .map(|_| super::CheckOutcome::Rejected);
     }
 
     render_assessment_report(stdout, &report)?;
@@ -216,7 +287,13 @@ where
         .map_err(CommandError::Io)?;
     }
 
-    Ok(assessment_exit_code(report.classification(), policy_mode))
+    if !report.inspection_failures().is_empty() {
+        return Ok(super::CheckOutcome::Unavailable);
+    }
+    Ok(super::CheckOutcome::from_policy_exit(assessment_exit_code(
+        report.classification(),
+        policy_mode,
+    )))
 }
 
 fn assessment_exit_code(
