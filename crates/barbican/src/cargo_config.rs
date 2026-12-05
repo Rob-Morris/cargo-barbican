@@ -55,6 +55,15 @@ fn parse_cargo_config(text: &str) -> Result<toml::Table, CargoConfigError> {
     }
 }
 
+/// The complete effective repository configuration qualified by comparison.
+pub fn comparison_deployment_target(text: &str) -> Result<bool, CargoConfigError> {
+    let actual = parse_cargo_config(text)?;
+    let approved =
+        parse_cargo_config("[env]\nMACOSX_DEPLOYMENT_TARGET = { value = '11.0', force = false }")
+            .expect("literal Cargo configuration");
+    Ok(actual == approved)
+}
+
 fn has_indirect_configuration(table: &toml::Table) -> bool {
     table.contains_key("include")
 }

@@ -3,6 +3,7 @@ mod age_lock;
 mod assess;
 pub(crate) mod audit;
 mod baseline;
+mod comparison;
 mod diff_render;
 mod errors;
 mod gatehouse;
@@ -56,10 +57,8 @@ pub(crate) use loaders::{
     NativeDelegatedIgnore, ReviewRecordStatusCache, ReviewedReleaseAgeExceptions,
     check_review_record_paths, collect_reviewed_release_age_exceptions,
     load_base_manifest_dependencies, load_config, load_current_lockfile,
-    load_current_manifest_direct_and_workspace_requirements,
     load_current_manifest_direct_requirements, load_effective_cargo_configs,
     load_git_base_lockfile, load_lockfile_from_path, load_manifest_dependencies_from_root,
-    load_manifest_patched_crate_names, load_manifest_texts_from_root,
     load_native_delegated_ignores, load_release_age_context, load_reviewed_targets,
     native_ignore_entry, parse_manifest_requirements, read_optional_text_no_symlink,
     release_age_override_note, source_replacement_finding,
@@ -110,6 +109,19 @@ fn run_at(
 ) -> Result<ExitCode, CommandError> {
     self_management::validate_pin_option(&cli)?;
     let current_dir = env::current_dir().map_err(CommandError::Io)?;
+    if let Command::Gatehouse {
+        command: crate::cli::GatehouseCommand::Compare(args),
+    } = &cli.command
+    {
+        return comparison::run(
+            &cli,
+            args,
+            &current_dir,
+            OffsetDateTime::now_utc(),
+            stdout,
+            stderr,
+        );
+    }
     if ioc::is_static(&cli) {
         return ioc::run(
             &cli,
@@ -262,6 +274,12 @@ where
     C: CratesIoClient + ?Sized,
     R: CommandRunner + ?Sized,
 {
+    if let Command::Gatehouse {
+        command: crate::cli::GatehouseCommand::Compare(args),
+    } = &cli.command
+    {
+        return comparison::run(&cli, args, current_dir, now, stdout, stderr);
+    }
     if ioc::is_static(&cli) {
         return ioc::run(&cli, current_dir, now, stdout, stderr)
             .map_err(|detail| CommandError::Io(std::io::Error::other(detail)));
@@ -438,9 +456,14 @@ where
         Command::Toolchain { command } => {
             toolchain::run_toolchain(command, current_dir, runner, stdout, stderr)
         }
-        Command::Inventory { enforce } => {
-            inventory::run_inventory(current_dir, runner, now, enforce, stdout)
-        }
+        Command::Inventory { enforce } => inventory::run_inventory(
+            current_dir,
+            loaders::ManifestSource::Checkout,
+            runner,
+            now,
+            enforce,
+            stdout,
+        ),
         Command::Pin { command } => pin::run_pin(command, current_dir, runner, now, stdout, stderr),
         Command::Review { base_dir } => {
             review::run_review(base_dir.as_deref(), current_dir, runner, stdout, stderr)
@@ -455,6 +478,28 @@ where
             stderr,
         ),
         Command::Verify => verify::run_verify(current_dir, runner, stdout, stderr),
+    }
+}
+
+/// Whether the owner established a verdict or could not collect required evidence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CheckOutcome {
+    Passed,
+    Rejected,
+    Unavailable,
+}
+
+impl CheckOutcome {
+    fn from_policy_exit(exit: ExitCode) -> Self {
+        if exit == ExitCode::SUCCESS {
+            Self::Passed
+        } else {
+            Self::Rejected
+        }
+    }
+
+    fn exit_code(self) -> ExitCode {
+        exit_code_from_policy_failures(self != Self::Passed)
     }
 }
 

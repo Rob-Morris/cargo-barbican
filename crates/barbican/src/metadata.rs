@@ -677,13 +677,63 @@ pub(crate) fn check_inventory_snapshot(
     metadata: &CargoMetadata,
     snapshot: &InventoryLockSnapshot,
 ) -> Result<(), CargoMetadataError> {
+    check_locked_graph(metadata, &snapshot.package_indices(), |parent, target| {
+        snapshot.has_edge(parent, target)
+    })
+}
+
+/// Validate the observed graph against the selected lock and captured local manifests.
+/// Cargo may leave inactive nodes in the lock. Every observed package and edge must match.
+pub fn validate_comparison_graph(
+    metadata: &CargoMetadata,
+    lock: &Lockfile,
+    manifests: &BTreeSet<std::path::PathBuf>,
+) -> Result<(), CargoMetadataError> {
+    let root = metadata
+        .workspace_root()
+        .ok_or(CargoMetadataError::InventorySnapshotMismatch)?;
+    for package in metadata.packages.iter().filter(|p| p.source.is_none()) {
+        let relative = package
+            .manifest_path
+            .as_deref()
+            .and_then(|p| Path::new(p).strip_prefix(root).ok());
+        if !relative.is_some_and(|p| manifests.contains(p)) {
+            return Err(CargoMetadataError::InventorySnapshotMismatch);
+        }
+    }
+    let packages = lock.packages();
+    let indices: BTreeMap<_, _> = packages
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            (
+                PackageIdentity::new(&p.name, &p.version, p.source.as_deref()),
+                i,
+            )
+        })
+        .collect();
+    if indices.len() != packages.len() {
+        return Err(CargoMetadataError::InventorySnapshotMismatch);
+    }
+    check_locked_graph(metadata, &indices, |parent, target| {
+        let child = &packages[target];
+        packages[parent].dependencies().iter().any(|edge| {
+            edge.spec() == child.exact_spec() && edge.source() == child.source.as_deref()
+        })
+    })
+}
+
+fn check_locked_graph(
+    metadata: &CargoMetadata,
+    locked: &BTreeMap<PackageIdentity<'_>, usize>,
+    has_edge: impl Fn(usize, usize) -> bool,
+) -> Result<(), CargoMetadataError> {
     let inconsistent = || CargoMetadataError::InventorySnapshotMismatch;
     let members = metadata.workspace_member_ids();
     if members.is_empty() || members.len() != metadata.workspace_members.len() {
         return Err(inconsistent());
     }
 
-    let locked = snapshot.package_indices();
     let mut packages = BTreeMap::new();
     let mut matched = BTreeSet::new();
     for package in &metadata.packages {
@@ -718,8 +768,7 @@ pub(crate) fn check_inventory_snapshot(
                 let target = *packages
                     .get(dependency.pkg.as_str())
                     .ok_or_else(inconsistent)?;
-                snapshot
-                    .has_edge(parent, target)
+                has_edge(parent, target)
                     .then_some(target)
                     .ok_or_else(inconsistent)
             })

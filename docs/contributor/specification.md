@@ -229,6 +229,10 @@ exit 0 for an invocation-scoped review workflow, but it still fails any
 - explicit about generated rustup policy: a created toolchain file uses
   `profile = "minimal"`, and the init report names that profile rather than
   silently narrowing the installed component set
+- explicit about protected comparison: `--ci-comparison` renders a distinct
+  maintainer-dispatch template with immutable authority inputs. Generation uses
+  static root selection. The template produces evidence and requires separate
+  runner authorisation for execution.
 - advisory-owned: the shipped `deny.toml` carries a normal `[advisories]`
   table for direct cargo-deny use plus bans/sources posture; `cargo barbican
   audit` still forces maximum disclosure and never derives authorisation from

@@ -100,12 +100,14 @@ fn is_gate(command: &Command) -> bool {
                 command: ToolchainCommand::Check
             }
             | Command::Gatehouse {
-                command: GatehouseCommand::PolicyCheck { .. } | GatehouseCommand::PreRelease { .. }
+                command: GatehouseCommand::Compare(_)
+                    | GatehouseCommand::PolicyCheck { .. }
+                    | GatehouseCommand::PreRelease { .. }
             }
     )
 }
 
-fn approved_pin(path: &Path, root: &Path) -> Result<String, CommandError> {
+pub(super) fn approved_pin(path: &Path, root: &Path) -> Result<String, CommandError> {
     if !path.is_absolute() || path.file_name().is_none_or(|name| name != PIN_FILE) {
         return Err(self_error(
             "--approved-barbican-pin requires an absolute reviewed barbican-version file",

@@ -24,6 +24,9 @@ documentation that *uses* cargo-barbican.
   Activation stays explicit; review PATH, Cargo cwd and existing hooks first.
   CI needs operator-configured required checks/branch protection.
 
+- `ci/github-comparison.yml` — opt-in protected PR comparison controller,
+  rendered by direct `self init --ci github --ci-comparison CONFIG.json`.
+  [Provider and isolated runner contract](../docs/user/ci.md#maintainer-dispatched-comparison)
 - `ci/github-admission.yml` — opt-in protected-controller admission workflow,
   rendered by `policy init --ci github --ci-bootstrap CONFIG.json`; see the
   [CI authority and provider contract](../docs/user/ci.md#maintainer-dispatched-admission).
@@ -49,7 +52,7 @@ controller/provider rollout before use.
 Each template file shipped to a consumer should include a header comment:
 
 ```
-# Synced from cargo-barbican v0.47.1
+# Synced from cargo-barbican v0.48.0
 ```
 
 Template-specific follow-up comments may differ. Some copied templates, such

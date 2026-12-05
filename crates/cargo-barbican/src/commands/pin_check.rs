@@ -13,8 +13,7 @@ use crate::command_runner::{CommandRunner, cargo_home_from_environment};
 
 use super::{
     CommandError, check_review_record_paths, escape_render_field, fail, load_current_lockfile,
-    load_current_manifest_direct_requirements, load_effective_cargo_configs,
-    load_manifest_patched_crate_names, load_reviewed_targets, render_allowed_policy_exceptions,
+    load_effective_cargo_configs, load_reviewed_targets, render_allowed_policy_exceptions,
     source_replacement_finding,
 };
 
@@ -57,6 +56,7 @@ where
         &reviewed_targets,
         config_path,
         current_dir,
+        super::loaders::ManifestSource::Checkout,
         &cargo_configs,
         stdout,
     )
@@ -64,6 +64,7 @@ where
 
 pub(super) fn enforce_required_reviewed_targets(
     current_dir: &Path,
+    manifests: super::loaders::ManifestSource<'_>,
     cargo_configs: &[super::loaders::EffectiveCargoConfig],
     operation: &str,
     stdout: &mut dyn Write,
@@ -90,6 +91,7 @@ pub(super) fn enforce_required_reviewed_targets(
         &reviewed_targets,
         config_path,
         current_dir,
+        manifests,
         cargo_configs,
         stdout,
     )
@@ -99,13 +101,14 @@ pub(super) fn enforce_reviewed_targets(
     reviewed_targets: &ReviewedTargets,
     config_path: &Path,
     current_dir: &Path,
+    manifests: super::loaders::ManifestSource<'_>,
     cargo_configs: &[super::loaders::EffectiveCargoConfig],
     stdout: &mut dyn Write,
 ) -> Result<ExitCode, CommandError> {
-    let manifest_requirements = load_current_manifest_direct_requirements(current_dir)?;
+    let manifest_requirements = manifests.direct_requirements(current_dir)?;
     let review_record_checks = check_review_record_paths(current_dir, reviewed_targets);
     let lockfile = load_current_lockfile(current_dir, Path::new("Cargo.lock"))?;
-    let patched_crate_names = load_manifest_patched_crate_names(current_dir)?;
+    let patched_crate_names = manifests.patched_crates(current_dir)?;
     let patched_reviewed = patched_reviewed_crates(reviewed_targets, &patched_crate_names);
     let source_replacement = source_replacement_finding(cargo_configs)?;
 

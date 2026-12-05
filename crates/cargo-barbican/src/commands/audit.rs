@@ -54,9 +54,7 @@ use crate::command_runner::{CommandOutput, CommandRunner, Delegate};
 use super::scratch_dir::ScratchDir;
 use super::{
     CommandError, NativeDelegatedIgnore, check_review_record_paths, escape_diagnostic_for_terminal,
-    escape_render_field, fail, load_config, load_current_lockfile,
-    load_current_manifest_direct_and_workspace_requirements,
-    load_current_manifest_direct_requirements, load_native_delegated_ignores,
+    escape_render_field, fail, load_config, load_current_lockfile, load_native_delegated_ignores,
     load_reviewed_targets, read_optional_text_no_symlink, render_allowed_policy_exceptions,
 };
 
@@ -174,6 +172,32 @@ pub(super) fn run_audit<R>(
 where
     R: CommandRunner + ?Sized,
 {
+    Ok(run_audit_outcome(
+        output_format,
+        current_dir,
+        workspace_degradation_reason,
+        super::loaders::ManifestSource::Checkout,
+        runner,
+        now,
+        stdout,
+        stderr,
+    )?
+    .exit_code())
+}
+
+pub(super) fn run_audit_outcome<R>(
+    output_format: AuditOutputFormat,
+    current_dir: &Path,
+    workspace_degradation_reason: Option<&str>,
+    manifests: super::loaders::ManifestSource<'_>,
+    runner: &R,
+    now: OffsetDateTime,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> Result<super::CheckOutcome, CommandError>
+where
+    R: CommandRunner + ?Sized,
+{
     let config = load_config(current_dir)?;
     let reviewed_targets = load_reviewed_targets(current_dir, Path::new("reviewed-targets.toml"))?;
     let (pin_report, review_record_checks) = if workspace_degradation_reason.is_some() {
@@ -182,7 +206,7 @@ where
         // verdict renderable, matching audit's best-effort context contract.
         (None, Vec::new())
     } else {
-        load_review_evidence(current_dir, reviewed_targets.as_ref())?
+        load_review_evidence(current_dir, manifests, reviewed_targets.as_ref())?
     };
     let source_context = load_current_lockfile(current_dir, Path::new("Cargo.lock"));
     let source_lockfile = source_context.as_ref().ok();
@@ -193,7 +217,7 @@ where
         .ok_or(CommandError::CargoHomeUnresolved)?;
         let configs = super::load_effective_cargo_configs(current_dir, &home)?;
         let config_override = super::source_replacement_finding(&configs)?.is_some();
-        let patched = super::load_manifest_patched_crate_names(current_dir)?;
+        let patched = manifests.patched_crates(current_dir)?;
         let manifest_override = reviewed_targets.as_ref().is_some_and(|targets| {
             !barbican::patched_reviewed_crates(targets, &patched).is_empty()
         });
@@ -219,14 +243,14 @@ where
     let licenses_posture = explicit_policy.licenses_posture;
     let native_ignores = load_native_delegated_ignores(current_dir)?;
     let uses_cargo_audit = explicit_policy.uses_cargo_audit();
-    if let Some(exit_code) = ensure_delegate_available(runner, Delegate::CargoDeny, stderr)? {
-        return Ok(exit_code);
+    if ensure_delegate_available(runner, Delegate::CargoDeny, stderr)?.is_some() {
+        return Ok(super::CheckOutcome::Unavailable);
     }
 
     if uses_cargo_audit
-        && let Some(exit_code) = ensure_delegate_available(runner, Delegate::CargoAudit, stderr)?
+        && ensure_delegate_available(runner, Delegate::CargoAudit, stderr)?.is_some()
     {
-        return Ok(exit_code);
+        return Ok(super::CheckOutcome::Unavailable);
     }
 
     let scratch = ScratchDir::create("cargo-barbican-audit", false).map_err(CommandError::Io)?;
@@ -244,11 +268,13 @@ where
                     return fail(
                         stderr,
                         delegate_output_failure(Delegate::CargoDeny, &output, &reason),
-                    );
+                    )
+                    .map(|_| super::CheckOutcome::Unavailable);
                 }
             },
             Err(error) => {
-                return fail(stderr, format!("{}: {error}", Delegate::CargoDeny.binary()));
+                return fail(stderr, format!("{}: {error}", Delegate::CargoDeny.binary()))
+                    .map(|_| super::CheckOutcome::Unavailable);
             }
         };
     let mut cargo_audit_report = if uses_cargo_audit {
@@ -259,14 +285,16 @@ where
                     return fail(
                         stderr,
                         delegate_output_failure(Delegate::CargoAudit, &output, &reason),
-                    );
+                    )
+                    .map(|_| super::CheckOutcome::Unavailable);
                 }
             },
             Err(error) => {
                 return fail(
                     stderr,
                     format!("{}: {error}", Delegate::CargoAudit.binary()),
-                );
+                )
+                .map(|_| super::CheckOutcome::Unavailable);
             }
         }
     } else {
@@ -289,6 +317,7 @@ where
     let dependency_paths = collect_dependency_paths(current_dir, runner, &outcome, output_format);
     let remediations = collect_remediations(
         current_dir,
+        manifests,
         workspace_degradation_reason,
         &outcome,
         &dependency_paths,
@@ -339,10 +368,12 @@ where
         )?,
     }
 
-    Ok(if passed {
-        ExitCode::SUCCESS
+    Ok(if !outcome.completeness_failures().is_empty() {
+        super::CheckOutcome::Unavailable
+    } else if passed {
+        super::CheckOutcome::Passed
     } else {
-        ExitCode::from(1)
+        super::CheckOutcome::Rejected
     })
 }
 
@@ -501,6 +532,7 @@ where
 /// solely by advisory disposition, matching the dependency-path posture.
 fn collect_remediations(
     current_dir: &Path,
+    manifests: super::loaders::ManifestSource<'_>,
     workspace_degradation_reason: Option<&str>,
     outcome: &AdvisoryAuditOutcome,
     dependency_paths: &DependencyPathReport,
@@ -527,11 +559,11 @@ fn collect_remediations(
         return AdvisoryRemediationReport::unavailable(reason.to_owned());
     }
 
-    let (manifest_requirements, workspace_requirements) =
-        match load_current_manifest_direct_and_workspace_requirements(current_dir) {
-            Ok(requirements) => requirements,
-            Err(error) => return AdvisoryRemediationReport::unavailable(error.to_string()),
-        };
+    let (manifest_requirements, workspace_requirements) = match manifests.declarations(current_dir)
+    {
+        Ok(requirements) => requirements,
+        Err(error) => return AdvisoryRemediationReport::unavailable(error.to_string()),
+    };
     let remediations = remediation_candidates
         .into_iter()
         .filter_map(|finding| {
@@ -630,13 +662,14 @@ impl DependencyPathReport {
 
 fn load_review_evidence(
     current_dir: &Path,
+    manifests: super::loaders::ManifestSource<'_>,
     reviewed_targets: Option<&ReviewedTargets>,
 ) -> Result<(Option<RustReviewedTargetsReport>, Vec<ReviewRecordFact>), CommandError> {
     let Some(reviewed_targets) = reviewed_targets else {
         return Ok((None, Vec::new()));
     };
 
-    let manifest_requirements = load_current_manifest_direct_requirements(current_dir)?;
+    let manifest_requirements = manifests.direct_requirements(current_dir)?;
     let lockfile = load_current_lockfile(current_dir, Path::new("Cargo.lock"))?;
     let pin_report =
         check_reviewed_rust_targets(reviewed_targets, &manifest_requirements, &lockfile);

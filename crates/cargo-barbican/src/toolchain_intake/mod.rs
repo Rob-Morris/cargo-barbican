@@ -10,6 +10,7 @@ mod frontend;
 mod installation;
 mod paths;
 mod repo;
+pub(crate) use repo::scaffold_root;
 mod review;
 mod sources;
 mod store;

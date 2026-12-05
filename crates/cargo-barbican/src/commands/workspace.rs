@@ -208,9 +208,42 @@ fn has_manifest(dir: &Path) -> bool {
 }
 
 pub(crate) fn workspace_manifest_paths(current_dir: &Path) -> Result<Vec<PathBuf>, CommandError> {
-    let mut paths = BTreeSet::from([PathBuf::from("Cargo.toml")]);
     let root_manifest_text = read_manifest(current_dir, Path::new("Cargo.toml"))?;
-    for member in parse_workspace_member_manifest_paths("Cargo.toml", &root_manifest_text).map_err(
+    workspace_manifest_paths_checked(current_dir, &root_manifest_text, &mut |_, _| Ok(()))
+}
+
+pub(super) fn workspace_manifest_paths_checked(
+    current_dir: &Path,
+    root_manifest_text: &str,
+    visit: &mut dyn FnMut(&Path, usize) -> io::Result<()>,
+) -> Result<Vec<PathBuf>, CommandError> {
+    let (mut paths, search_roots) = workspace_manifest_selection(root_manifest_text)?;
+    for relative_root in search_roots {
+        let root = current_dir.join(&relative_root);
+        if confined_directory(current_dir, &relative_root)
+            .map_err(CommandError::Io)?
+            .is_some()
+        {
+            collect_confined_files(
+                &root,
+                current_dir,
+                &mut paths,
+                &mut |path| path.file_name().is_some_and(|name| name == "Cargo.toml"),
+                &mut BTreeSet::new(),
+                visit,
+            )
+            .map_err(CommandError::Io)?;
+        }
+    }
+
+    Ok(paths.into_iter().collect())
+}
+
+pub(super) fn workspace_manifest_selection(
+    root_manifest_text: &str,
+) -> Result<(BTreeSet<PathBuf>, Vec<PathBuf>), CommandError> {
+    let mut paths = BTreeSet::from([PathBuf::from("Cargo.toml")]);
+    for member in parse_workspace_member_manifest_paths("Cargo.toml", root_manifest_text).map_err(
         |source| CommandError::ManifestParse {
             path: "Cargo.toml".to_owned(),
             source,
@@ -219,7 +252,7 @@ pub(crate) fn workspace_manifest_paths(current_dir: &Path) -> Result<Vec<PathBuf
         paths.insert(PathBuf::from(member));
     }
 
-    let mut search_roots = parse_workspace_member_glob_roots("Cargo.toml", &root_manifest_text)
+    let mut search_roots = parse_workspace_member_glob_roots("Cargo.toml", root_manifest_text)
         .map_err(|source| CommandError::ManifestParse {
             path: "Cargo.toml".to_owned(),
             source,
@@ -228,20 +261,7 @@ pub(crate) fn workspace_manifest_paths(current_dir: &Path) -> Result<Vec<PathBuf
         .map(PathBuf::from)
         .collect::<BTreeSet<_>>();
     search_roots.insert(PathBuf::from("crates"));
-    for relative_root in minimal_search_roots(search_roots) {
-        let root = current_dir.join(&relative_root);
-        if confined_directory(current_dir, &relative_root)
-            .map_err(CommandError::Io)?
-            .is_some()
-        {
-            collect_relative_files_matching(&root, current_dir, &mut paths, &mut |path| {
-                path.file_name().is_some_and(|name| name == "Cargo.toml")
-            })
-            .map_err(CommandError::Io)?;
-        }
-    }
-
-    Ok(paths.into_iter().collect())
+    Ok((paths, minimal_search_roots(search_roots)))
 }
 
 fn read_manifest(root: &Path, relative: &Path) -> Result<String, CommandError> {
@@ -304,6 +324,7 @@ where
         paths,
         include_file,
         &mut BTreeSet::new(),
+        &mut |_, _| Ok(()),
     )
 }
 
@@ -313,6 +334,7 @@ fn collect_confined_files<F>(
     paths: &mut BTreeSet<PathBuf>,
     include_file: &mut F,
     ancestors: &mut BTreeSet<PathBuf>,
+    visit: &mut dyn FnMut(&Path, usize) -> io::Result<()>,
 ) -> io::Result<()>
 where
     F: FnMut(&Path) -> bool,
@@ -328,6 +350,7 @@ where
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let path = entry.path();
+        visit(&path, ancestors.len())?;
         if path
             .file_name()
             .is_some_and(|name| name == ".git" || name == "target")
@@ -337,7 +360,7 @@ where
         let kind = entry.file_type()?;
         let is_directory = kind.is_dir() || (kind.is_symlink() && fs::metadata(&path)?.is_dir());
         if is_directory {
-            collect_confined_files(&path, repo_root, paths, include_file, ancestors)?;
+            collect_confined_files(&path, repo_root, paths, include_file, ancestors, visit)?;
         } else if (*include_file)(&path) {
             paths.insert(
                 path.strip_prefix(repo_root)

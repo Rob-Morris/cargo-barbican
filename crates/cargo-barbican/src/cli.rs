@@ -586,6 +586,10 @@ pub(crate) enum ToolchainCommand {
 #[derive(Debug, Subcommand)]
 pub(crate) enum GatehouseCommand {
     #[command(
+        about = "Compare a resolved candidate against an exact commit using protected policy and installed tools, without building or testing"
+    )]
+    Compare(CompareArgs),
+    #[command(
         about = "Assess an explicit baseline, then refresh drifted registry pins without approving review"
     )]
     RePin {
@@ -694,6 +698,14 @@ pub(crate) struct PolicyInitArgs {
         help = "Use reviewed provider and approval inputs for admission CI"
     )]
     pub ci_bootstrap: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "CONFIG",
+        requires = "ci",
+        conflicts_with = "ci_bootstrap",
+        help = "Generate a protected maintainer-dispatched comparison using reviewed inputs"
+    )]
+    pub ci_comparison: Option<PathBuf>,
     #[arg(
         long,
         help = "Copy a disabled pre-commit hook for deliberate activation"
@@ -944,6 +956,36 @@ pub(crate) struct ToolIocExceptionArgs {
 pub(crate) enum AuditOutputFormat {
     Text,
     Json,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct CompareArgs {
+    /// Full lower-case Git commit ID, available in the operator-controlled local object store
+    #[arg(long)]
+    pub base_ref: String,
+    /// Absolute operator-provisioned Git executable with --no-lazy-fetch support
+    #[arg(long, default_value = "/usr/bin/git")]
+    pub git: PathBuf,
+    /// Absolute directory containing the independently approved policy and review records
+    #[arg(long)]
+    pub policy_dir: PathBuf,
+    /// Absolute bin directory of the physical, preinstalled 1.95.0 toolchain
+    #[arg(long)]
+    pub toolchain_bin: PathBuf,
+    /// Absolute protected Cargo home with the dependencies already cached
+    #[arg(long)]
+    pub cargo_home: PathBuf,
+    /// Absolute path to the reviewed preinstalled cargo-deny executable
+    #[arg(long)]
+    pub cargo_deny: PathBuf,
+    /// Absolute path to the reviewed cargo-audit executable when required by policy
+    #[arg(long)]
+    pub cargo_audit: Option<PathBuf>,
+    /// Also require the locked external source IOC check
+    #[arg(long)]
+    pub ioc: bool,
+    #[arg(long, value_enum, default_value = "text")]
+    pub format: AuditOutputFormat,
 }
 
 #[derive(Debug, Args)]

@@ -41,6 +41,7 @@ where
     R: CommandRunner + ?Sized,
 {
     match command {
+        GatehouseCommand::Compare(_) => unreachable!("compare dispatches before Cargo discovery"),
         GatehouseCommand::RePin { base_ref, base_dir } => super::pin_refresh::run_re_pin(
             base_ref.as_deref(),
             base_dir.as_deref(),
@@ -121,7 +122,14 @@ where
         2,
         "inventory coverage floor (blocking)",
     )?;
-    let inventory_exit = inventory::run_inventory(current_dir, runner, now, true, stdout)?;
+    let inventory_exit = inventory::run_inventory(
+        current_dir,
+        super::loaders::ManifestSource::Checkout,
+        runner,
+        now,
+        true,
+        stdout,
+    )?;
     if inventory_exit != ExitCode::SUCCESS {
         writeln!(stdout, "Gatehouse pre-release: FAIL (inventory)").map_err(CommandError::Io)?;
         return Ok(inventory_exit);
@@ -218,7 +226,14 @@ where
         2,
         "inventory coverage floor (blocking)",
     )?;
-    let exit = inventory::run_inventory(current_dir, runner, now, true, stdout)?;
+    let exit = inventory::run_inventory(
+        current_dir,
+        super::loaders::ManifestSource::Checkout,
+        runner,
+        now,
+        true,
+        stdout,
+    )?;
     if exit != ExitCode::SUCCESS {
         writeln!(stdout, "Gatehouse policy-check: FAIL (inventory)").map_err(CommandError::Io)?;
         return Ok(exit);
@@ -247,6 +262,7 @@ where
     )?;
     let exit = super::pin_check::enforce_required_reviewed_targets(
         current_dir,
+        super::loaders::ManifestSource::Checkout,
         preflight.cargo_configs(),
         "gatehouse policy-check",
         stdout,

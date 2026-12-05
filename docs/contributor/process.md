@@ -156,6 +156,17 @@ require separate qualification. Ordinary tests also compare production graph
 binding to independent native rustc observations for resolver2 and resolver3.
 Missing native prerequisites are failures, not silently skipped required proof.
 
+Run `python3 -B scripts/verify-native-comparison.py` for native dependency
+comparison qualification. It requires Rust 1.95.0, the same reviewed
+cargo-deny and cargo-audit, network access for its prepared fixture cache, and
+Git 2.45 or later. Set `BARBICAN_COMPARE_GIT` to the absolute path to a reviewed
+Git where the default lacks `--no-lazy-fetch`. The journey runs the exact Git
+baseline integration test, provisions a private cache for an authored fixture,
+and exercises the installer check and the real comparison-to-fixture-build
+wrapper. It also covers unavailable configuration, cancellation and explicit
+IOC. The local installation receipt is fixture data. CI runs the journey on
+macOS ARM64 and Linux x86-64 to collect separate evidence for those routes.
+
 The real nextest journey uses `sh scripts/verify-nextest.sh`, which pins the
 reviewed minimal-feature 0.9.146 route and exports
 `NEXTEST_USER_CONFIG_FILE=none` and `NEXTEST_EXPERIMENTAL_RECORD=0` before its
