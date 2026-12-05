@@ -367,31 +367,55 @@ pub(crate) fn load_manifest_dependencies_from_root(
 pub(crate) fn load_current_manifest_direct_requirements(
     current_dir: &Path,
 ) -> Result<Vec<barbican::CargoManifestDirectRequirement>, CommandError> {
-    let texts = load_manifest_texts_from_root(current_dir)?;
-    barbican::resolve_workspace_requirements(
-        &parse_manifest_requirements(&texts)?,
-        &parse_workspace_requirements(&texts)?,
-    )
-    .map_err(|source| CommandError::ManifestParse {
-        path: "Cargo.toml".to_owned(),
-        source,
-    })
+    ManifestSource::Checkout.direct_requirements(current_dir)
 }
 
-pub(crate) fn load_current_manifest_direct_and_workspace_requirements(
-    current_dir: &Path,
-) -> Result<
-    (
-        Vec<barbican::CargoManifestDirectRequirement>,
-        Vec<barbican::CargoManifestDirectRequirement>,
-    ),
-    CommandError,
-> {
-    let manifest_texts = load_manifest_texts_from_root(current_dir)?;
-    let direct = parse_manifest_requirements(&manifest_texts)?;
-    let workspace = parse_workspace_requirements(&manifest_texts)?;
+#[derive(Clone, Copy)]
+pub(super) enum ManifestSource<'a> {
+    Checkout,
+    Captured(&'a [(String, String)]),
+}
+impl<'a> ManifestSource<'a> {
+    pub(super) fn texts(
+        self,
+        root: &Path,
+    ) -> Result<std::borrow::Cow<'a, [(String, String)]>, CommandError> {
+        match self {
+            Self::Checkout => load_manifest_texts_from_root(root).map(std::borrow::Cow::Owned),
+            Self::Captured(texts) => Ok(std::borrow::Cow::Borrowed(texts)),
+        }
+    }
+    pub(super) fn direct_requirements(
+        self,
+        current_dir: &Path,
+    ) -> Result<Vec<barbican::CargoManifestDirectRequirement>, CommandError> {
+        let texts = self.texts(current_dir)?;
+        barbican::resolve_workspace_requirements(
+            &parse_manifest_requirements(&texts)?,
+            &parse_workspace_requirements(&texts)?,
+        )
+        .map_err(|source| CommandError::ManifestParse {
+            path: "Cargo.toml".to_owned(),
+            source,
+        })
+    }
 
-    Ok((direct, workspace))
+    pub(super) fn declarations(
+        self,
+        current_dir: &Path,
+    ) -> Result<
+        (
+            Vec<barbican::CargoManifestDirectRequirement>,
+            Vec<barbican::CargoManifestDirectRequirement>,
+        ),
+        CommandError,
+    > {
+        let manifest_texts = self.texts(current_dir)?;
+        let direct = parse_manifest_requirements(&manifest_texts)?;
+        let workspace = parse_workspace_requirements(&manifest_texts)?;
+
+        Ok((direct, workspace))
+    }
 }
 
 pub(crate) fn parse_manifest_requirements(
@@ -548,23 +572,26 @@ pub(crate) fn parse_manifest_direct_requirement_text(
     Ok(parsed.into_iter().collect())
 }
 
-pub(crate) fn load_manifest_patched_crate_names(
-    current_dir: &Path,
-) -> Result<BTreeSet<String>, CommandError> {
-    let mut patched = BTreeSet::new();
+impl ManifestSource<'_> {
+    pub(super) fn patched_crates(
+        self,
+        current_dir: &Path,
+    ) -> Result<BTreeSet<String>, CommandError> {
+        let mut patched = BTreeSet::new();
 
-    for (relative_display, text) in load_manifest_texts_from_root(current_dir)? {
-        let manifest_patched =
-            barbican::parse_manifest_patched_crate_names(&relative_display, &text).map_err(
-                |source| CommandError::ManifestParse {
-                    path: relative_display,
-                    source,
-                },
-            )?;
-        patched.extend(manifest_patched);
+        for (relative_display, text) in self.texts(current_dir)?.iter() {
+            let manifest_patched =
+                barbican::parse_manifest_patched_crate_names(relative_display, text).map_err(
+                    |source| CommandError::ManifestParse {
+                        path: relative_display.clone(),
+                        source,
+                    },
+                )?;
+            patched.extend(manifest_patched);
+        }
+
+        Ok(patched)
     }
-
-    Ok(patched)
 }
 
 /// Detects `include`, `source`, `patch`, or `paths` keys across Cargo's

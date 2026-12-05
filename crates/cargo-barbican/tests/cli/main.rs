@@ -5,6 +5,7 @@ mod assess;
 mod audit;
 mod bootstrap;
 mod common;
+mod compare;
 mod gatehouse;
 mod gatehouse_policy;
 mod git_policy;

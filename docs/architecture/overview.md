@@ -230,6 +230,11 @@ The current intake layer is:
   scaffold items are created independently so repairable pieces can be laid
   down even when another item is blocked
 
+A separately generated protected comparison controller binds the maintainer-selected
+head and base to immutable provider and policy revisions. The controller records
+evidence on its own ref. Execution authority and custody at the first build belong
+to the consumer's isolated runner. [Protected comparison](../user/ci.md#maintainer-dispatched-comparison)
+
 ## Deferred / Non-Sequenced Design Work
 
 ### Full Windows Support (Non-Sequenced)

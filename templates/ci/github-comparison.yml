@@ -1,0 +1,195 @@
+# Synced from cargo-barbican v0.48.0
+# Dispatch from an independently approved, immutable protected tag.
+# Each run records evidence on that controller ref. The consumer owns build approval.
+name: Barbican protected comparison
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Independently verified full PR head commit in this repository
+        type: string
+        required: true
+      base_sha:
+        description: Independently verified full PR comparison base commit
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: @@RUNNER@@
+    defaults:
+      run:
+        shell: bash
+    env:
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      BASE_SHA: ${{ inputs.base_sha }}
+      CONTROLLER_SHA: ${{ github.workflow_sha }}
+      PROVIDER_SHA: '@@PROVIDER_REVISION@@'
+      APPROVED_SHA: '@@APPROVED_REVISION@@'
+      CHECKER_VERSION: '@@CHECKER_VERSION@@'
+      CHECKER_SHA256: '@@CHECKER_SHA256@@'
+      REQUIRE_IOC: '@@IOC@@'
+      GIT_LFS_SKIP_SMUDGE: '1'
+      RUSTUP_AUTO_INSTALL: '0'
+    steps:
+      - id: controller
+        name: Check the protected controller and exact dispatch inputs
+        env:
+          CONTROLLER_REF: ${{ github.ref }}
+          PROTECTED_REF: ${{ github.ref_protected }}
+        run: |
+          refuse() { printf '%s\n' "$1" >&2; exit 1; }
+          [[ "$CONTROLLER_REF" == 'refs/tags/@@CONTROLLER_TAG@@' && "$PROTECTED_REF" == true ]] || refuse "Select the reviewed protected controller tag."
+          [[ "$CONTROLLER_SHA" =~ ^[0-9a-f]{40}$ && "$CONTROLLER_SHA" == "$GITHUB_SHA" ]] || refuse "Controller commit differs from the dispatch commit."
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ && "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || refuse "Supply exact lower-case PR head and base commits."
+          [[ "$(uname -s)-$(uname -m)" == '@@MACHINE@@' ]] || refuse "Runner platform differs from the configured native evaluator."
+
+      - id: provider_checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: '@@PROVIDER_REPOSITORY@@'
+          ref: '@@PROVIDER_REVISION@@'
+          path: provider
+          persist-credentials: false
+          submodules: false
+          lfs: false
+
+      - id: provision
+        name: Prepare the approved checker, physical evaluator and caches
+        run: |
+          refuse() { printf '%s\n' "$1" >&2; exit 1; }
+          set -euo pipefail
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          [[ "$(git --no-replace-objects -C provider rev-parse HEAD)" == "$PROVIDER_SHA" ]] || refuse "Provider checkout differs from its approved revision."
+          script="$GITHUB_WORKSPACE/provider/provision-comparison.sh"
+          [[ -f "$script" && ! -L "$script" ]] || refuse "Approved provider script missing or linked."
+          setup=$(mktemp -d "$(cd "$RUNNER_TEMP" && pwd -P)/barbican-comparison.XXXXXX")
+          (cd "$GITHUB_WORKSPACE/provider" && /bin/bash "$script" "$setup")
+          for dir in bin rust rust/bin cargo-home; do
+            [[ -d "$setup/$dir" && ! -L "$setup/$dir" ]] || refuse "Provider directory missing or linked: $dir"
+          done
+          tools=(bin/cargo-barbican bin/git bin/cargo-deny rust/bin/cargo rust/bin/rustc rust/bin/rustdoc)
+          if [[ -e "$setup/bin/cargo-audit" || -L "$setup/bin/cargo-audit" ]]; then tools+=(bin/cargo-audit); fi
+          for tool in "${tools[@]}"; do
+            [[ -f "$setup/$tool" && -x "$setup/$tool" && ! -L "$setup/$tool" ]] || refuse "Provider executable missing or linked: $tool"
+          done
+          checker="$setup/bin/cargo-barbican"
+          observed=$(shasum -a 256 < "$checker")
+          [[ "${observed%% *}" == "$CHECKER_SHA256" ]] || refuse "Checker bytes differ from the independently approved digest."
+          printf 'BARBICAN_SETUP=%s\n' "$setup" >> "$GITHUB_ENV"
+
+      - id: approved_checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: '@@APPROVED_REPOSITORY@@'
+          ref: '@@APPROVED_REVISION@@'
+          path: approved
+          persist-credentials: false
+          submodules: false
+          lfs: false
+
+      - id: candidate_checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ inputs.candidate_sha }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: false
+          lfs: false
+
+      - id: comparison
+        name: Bind checkout identities and validate comparison evidence
+        run: |
+          refuse() { printf '%s\n' "$1" >&2; exit 1; }
+          set -euo pipefail
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          umask 077
+          evidence="$RUNNER_TEMP/barbican-comparison-evidence"
+          mkdir "$evidence"
+          workspace=$(cd "$GITHUB_WORKSPACE" && pwd -P)
+          candidate="$workspace/candidate"
+          approved="$workspace/approved"
+          checker="$BARBICAN_SETUP/bin/cargo-barbican"
+          git=(env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=''
+               GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0
+               "$BARBICAN_SETUP/bin/git" --no-replace-objects --no-lazy-fetch -c core.fsmonitor=false)
+          custody() {
+            local ref dirt observed
+            ref=$("${git[@]}" -C "$candidate" rev-parse --verify HEAD)
+            [[ "$ref" == "$CANDIDATE_SHA" ]] || refuse "Candidate checkout differs from the requested head."
+            ref=$("${git[@]}" -C "$candidate" rev-parse --verify --end-of-options "$BASE_SHA^{commit}")
+            [[ "$ref" == "$BASE_SHA" ]] || refuse "Comparison base differs from the requested commit."
+            ref=$("${git[@]}" -C "$approved" rev-parse --verify HEAD)
+            [[ "$ref" == "$APPROVED_SHA" ]] || refuse "Policy checkout differs from the approved commit."
+            for tree in "$candidate" "$approved"; do
+              dirt=$("${git[@]}" -C "$tree" status --porcelain=v1 --untracked-files=all --ignored --ignore-submodules=none)
+              [[ -z "$dirt" ]] || refuse "A protected comparison worktree contains changes."
+            done
+            observed=$(shasum -a 256 < "$checker")
+            [[ "${observed%% *}" == "$CHECKER_SHA256" ]] || refuse "Checker bytes differ from the independently approved digest."
+          }
+          custody
+          options=(--format json)
+          if [[ -f "$BARBICAN_SETUP/bin/cargo-audit" ]]; then
+            options+=(--cargo-audit "$BARBICAN_SETUP/bin/cargo-audit")
+          fi
+          if [[ "$REQUIRE_IOC" == true ]]; then options+=(--ioc); fi
+          "$checker" --repo "$candidate" --data-dir "$BARBICAN_SETUP/data" --cache-dir "$BARBICAN_SETUP/cache" \
+            gatehouse compare --base-ref "$BASE_SHA" --policy-dir "$approved" \
+            --git "$BARBICAN_SETUP/bin/git" --toolchain-bin "$BARBICAN_SETUP/rust/bin" \
+            --cargo-home "$BARBICAN_SETUP/cargo-home" --cargo-deny "$BARBICAN_SETUP/bin/cargo-deny" \
+            "${options[@]}" > "$evidence/report.json" 2> "$evidence/checker.stderr"
+          custody
+          python3 -I - "$evidence/report.json" <<'PY'
+          import json, os, re, sys
+          from pathlib import Path
+
+          report = json.loads(Path(sys.argv[1]).read_bytes())
+          env = os.environ
+          ioc = env["REQUIRE_IOC"] == "true"
+          stages = report["stages"]
+          expected = dict.fromkeys("root baseline policy evaluator metadata age inventory audit assess pins custody".split(), "passed")
+          expected.update(ioc="passed" if ioc else "skipped", verify="skipped")
+          valid = (
+              type(report["schema_version"]) is int and report["schema_version"] == 1
+              and report["operation"] == "gatehouse-compare" and report["outcome"] == "passed"
+              and report["baseline"]["requested_commit"] == report["baseline"]["commit"] == env["BASE_SHA"]
+              and report["checker"]["sha256"] == env["CHECKER_SHA256"]
+              and report["checker"]["version"] == env["CHECKER_VERSION"]
+              and report["evaluator"]["host"] == "@@HOST@@" and report["evaluator"]["version"] == "1.95.0"
+              and all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in (
+                  report["candidate"]["lock_sha256"], report["candidate"]["manifests_sha256"],
+                  report["policy"]["sha256"], report["evaluator"]["cargo_sha256"],
+                  report["evaluator"]["rustc_sha256"], report["evaluator"]["rustdoc_sha256"],
+                  report["evaluator"]["cargo_deny_sha256"],
+              ))
+              and report["policy"]["source"] == "external_policy_directory"
+              and report["coverage"]["ioc_requested"] is ioc
+              and report["coverage"]["execution_authorized"] is False
+              and report["coverage"]["build"] == "not_performed"
+              and len(stages) == len(expected) and {s["id"]: s["status"] for s in stages} == expected
+          )
+          if not valid:
+              sys.exit("Comparison evidence did not match this protected dispatch.")
+          PY
+          {
+            printf 'Protected comparison passed on controller %s.\n\n' "$CONTROLLER_SHA"
+            printf 'Candidate %s · base %s · approved policy %s · provider %s · IOC required %s\n\n' \
+              "$CANDIDATE_SHA" "$BASE_SHA" "$APPROVED_SHA" "$PROVIDER_SHA" "$REQUIRE_IOC"
+            printf 'The isolated runner must establish its own build authorisation and custody.\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain comparison diagnostics
+        if: ${{ !cancelled() && (steps.comparison.outcome == 'success' || steps.comparison.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: barbican-comparison-diagnostics-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/barbican-comparison-evidence
+          if-no-files-found: warn

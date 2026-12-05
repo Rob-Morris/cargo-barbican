@@ -15,6 +15,31 @@ impl Stores {
         data: Option<&Path>,
         cache: Option<&Path>,
     ) -> Result<Self> {
+        let (data_path, cache_path) = Self::paths(current, data, cache)?;
+        let mut forbidden: Vec<&Path> = repo.into_iter().collect();
+        let data = PrivateStore::open(&data_path, &forbidden)?;
+        forbidden.push(data.root());
+        let cache = PrivateStore::open(&cache_path, &forbidden)?;
+        let relative = Path::new("cargo-tools/v1/operation.lock");
+        data.publish(relative,format!("pid={}\n",std::process::id()).as_bytes()).map_err(|error|format!("tool operation lock unavailable: {error}; if a previous process was forcibly stopped, confirm it is no longer active before removing the private cargo-tools/v1/operation.lock"))?;
+        let path = data.root().join(relative);
+        use std::os::unix::fs::MetadataExt;
+        let metadata = std::fs::symlink_metadata(&path).map_err(err)?;
+        let operation = OperationLock {
+            path,
+            identity: (metadata.dev(), metadata.ino()),
+        };
+        Ok(Self {
+            data,
+            cache,
+            _operation: operation,
+        })
+    }
+    pub fn paths(
+        current: &Path,
+        data: Option<&Path>,
+        cache: Option<&Path>,
+    ) -> Result<(PathBuf, PathBuf)> {
         let home = crate::controlled_process::absolute_home()?;
         let absolute = |path: &Path| {
             if path.is_absolute() {
@@ -41,24 +66,7 @@ impl Stores {
         };
         let data_path = data.map(absolute).unwrap_or(default_data);
         let cache_path = cache.map(absolute).unwrap_or(default_cache);
-        let mut forbidden: Vec<&Path> = repo.into_iter().collect();
-        let data = PrivateStore::open(&data_path, &forbidden)?;
-        forbidden.push(data.root());
-        let cache = PrivateStore::open(&cache_path, &forbidden)?;
-        let relative = Path::new("cargo-tools/v1/operation.lock");
-        data.publish(relative,format!("pid={}\n",std::process::id()).as_bytes()).map_err(|error|format!("tool operation lock unavailable: {error}; if a previous process was forcibly stopped, confirm it is no longer active before removing the private cargo-tools/v1/operation.lock"))?;
-        let path = data.root().join(relative);
-        use std::os::unix::fs::MetadataExt;
-        let metadata = std::fs::symlink_metadata(&path).map_err(err)?;
-        let operation = OperationLock {
-            path,
-            identity: (metadata.dev(), metadata.ino()),
-        };
-        Ok(Self {
-            data,
-            cache,
-            _operation: operation,
-        })
+        Ok((data_path, cache_path))
     }
     fn record_path(id: &RecordId) -> Result<PathBuf> {
         id.require_kind(id.kind).map_err(err)?;

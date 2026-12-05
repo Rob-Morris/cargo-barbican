@@ -98,6 +98,73 @@ fn advisory_ignore_id(entry: &Value) -> Result<String, CargoDenyRuntimeConfigErr
         .ok_or(CargoDenyRuntimeConfigError::InvalidAdvisoryIgnore)
 }
 
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ComparisonScannerGraph {
+    all_features: bool,
+    no_default_features: bool,
+    features: Vec<String>,
+    targets: Vec<String>,
+}
+
+impl ComparisonScannerGraph {
+    pub fn read(text: &str) -> Result<Self, String> {
+        let root: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+        if ["features", "targets", "all-features", "no-default-features"]
+            .iter()
+            .any(|key| root.contains_key(*key))
+        {
+            return Err("legacy root scanner graph controls are unsupported".into());
+        }
+        let graph: Self = match root.get("graph") {
+            Some(value) => value
+                .clone()
+                .try_into()
+                .map_err(|e: toml::de::Error| e.to_string())?,
+            None => Self::default(),
+        };
+        if graph.targets.iter().any(|target| {
+            !matches!(
+                target.as_str(),
+                "aarch64-apple-darwin"
+                    | "x86_64-apple-darwin"
+                    | "x86_64-unknown-linux-gnu"
+                    | "x86_64-pc-windows-msvc"
+            )
+        }) {
+            return Err("unqualified scanner target in deny.toml".into());
+        }
+        if graph.features.iter().any(|name| {
+            name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_/+".contains(&b))
+        }) {
+            return Err("unqualified scanner feature in deny.toml".into());
+        }
+        Ok(graph)
+    }
+
+    // cargo-deny 0.19.6 filters Cargo metadata for a single target, and applies
+    // multiple configured platforms to the unfiltered graph in its own builder.
+    pub fn metadata_flags(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        if self.all_features {
+            args.push("--all-features".to_owned());
+        }
+        if self.no_default_features {
+            args.push("--no-default-features".to_owned());
+        }
+        if !self.features.is_empty() {
+            args.push(format!("--features={}", self.features.join(",")));
+        }
+        if let [one] = self.targets.as_slice() {
+            args.push(format!("--filter-platform={one}"));
+        }
+        args
+    }
+}
+
 fn forced_advisories() -> Map<String, Value> {
     let mut advisories = Map::new();
     advisories.insert("ignore".to_owned(), Value::Array(Vec::new()));
@@ -150,6 +217,23 @@ mod tests {
     };
     use crate::CargoDenyCheck;
     use toml::Value;
+
+    #[test]
+    fn comparison_metadata_matches_the_scanners_target_and_feature_selection() {
+        let multiple = super::ComparisonScannerGraph::read("[graph]\ntargets=['aarch64-apple-darwin','x86_64-unknown-linux-gnu']\nall-features=true").unwrap();
+        assert_eq!(multiple.metadata_flags(), ["--all-features"]);
+        let single = super::ComparisonScannerGraph::read("[graph]\ntargets=['x86_64-unknown-linux-gnu']\nfeatures=['member/opt']\nno-default-features=true").unwrap();
+        assert_eq!(
+            single.metadata_flags(),
+            [
+                "--no-default-features",
+                "--features=member/opt",
+                "--filter-platform=x86_64-unknown-linux-gnu"
+            ]
+        );
+        assert!(super::ComparisonScannerGraph::read("[graph]\ntargets=['local.json']").is_err());
+        assert!(super::ComparisonScannerGraph::read("targets=['aarch64-apple-darwin']").is_err());
+    }
 
     #[test]
     fn tool_projection_preserves_policy_but_cannot_rescope_the_supplied_graph() {

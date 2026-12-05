@@ -1,0 +1,100 @@
+# Compare a dependency update before building
+
+Use `gatehouse compare` to check an already-resolved candidate against its
+exact Git baseline. Run the verified checker directly from operator-controlled
+setup. A comparison reports evidence for this invocation. It never compiles or
+tests the candidate. The caller owns any later execution and isolation.
+
+A GitHub consumer can generate a protected maintainer-dispatched controller
+with explicit checker, provider, policy and IOC selection. [GitHub setup](ci.md#maintainer-dispatched-comparison)
+
+## Prepare the inputs
+
+- Use a disposable candidate workspace with its `Cargo.lock` already resolved.
+  Take the proposed lockfile from the change under review, or resolve it in a
+  separately isolated preparation step. Obtain the exact comparison commit
+  from the event or operator and make its objects available in the local Git
+  repository before starting the checker.
+  Use the Git checkout root as the candidate workspace root. The default Git
+  executable is `/usr/bin/git`. If it lacks `--no-lazy-fetch`, supply a reviewed
+  compatible executable outside the candidate with `--git`.
+- Prepare a separately reviewed policy directory outside the candidate.
+  Supply the exact policy, reviewed records, and applicable scanner and
+  toolchain configuration that the candidate is allowed to use. Have a
+  maintainer or protected workflow approve intentional changes to these files.
+- Use the independently provisioned native Rust 1.95.0 binaries in an absolute
+  physical toolchain `bin` directory, reviewed cargo-deny 0.19.6 and a prepared
+  Cargo home with the locked inputs and advisory database available. Supply
+  `--cargo-audit` with reviewed cargo-audit 0.22.1 if the approved policy uses
+  it. That route refuses a repository `.cargo/audit.toml`. Prepare the
+  advisory database and dependency cache as part of trusted setup. Comparison uses
+  those supplied data without establishing freshness. Use a protected setup
+  directory, and hold the candidate and approval inputs stable for the
+  invocation.
+- Resolve the checker from a trusted launcher. Consumers with independent
+  release approvals can use `--check-installed` with the reviewed source,
+  native binary and licence digests before launching it.
+  See [verified release identities](verified-releases.md#independently-reviewed-release-identities).
+
+```sh
+"$BARBICAN" --repo "$CANDIDATE" gatehouse compare \
+  --base-ref "$BASE_SHA" \
+  --policy-dir "$APPROVED_POLICY" \
+  --toolchain-bin "$TRUSTED_TOOLCHAIN_BIN" \
+  --cargo-home "$PREPARED_CARGO_HOME" \
+  --cargo-deny "$TRUSTED_CARGO_DENY" \
+  --format json
+```
+
+Run the same command without `--format json` for human diagnostics. Set up the
+scanner required by the approved policy. `--ioc` additionally checks the exact
+external sources identified by `Cargo.lock`. A comparison covers the evidence
+identified in its report, including changed locked source identities in the
+examined graph. Previously locked code reached through new feature activation
+and mutable workspace source need their own review. A failed prerequisite
+means later checks that depend on it cannot run. After an ordinary rejection,
+any independent checks that run add evidence while the overall result stays
+rejected. Missing, failed or cancelled comparison means a consumer's build
+stage must stay blocked.
+
+Use the result immediately for the same stable candidate, tool and policy
+inputs. Before building, the runner also needs independent approval for the
+parts of the candidate outside comparison's reported coverage. Run an approved
+first build in a disposable environment with no developer files or credentials
+and with restricted network access. Keep the launcher and build decision in
+trust-controlled workflow code outside the candidate. A saved report records
+the checks that ran at that time.
+
+## Qualify a consumer runner
+
+The source distribution includes `scripts/verify-comparison-consumer.py` for
+Python 3. Run it on each supported runner to exercise your real installation
+check, executable selection, comparison and build decision together. Use two
+new, inert fixture workspaces. Each fixture's build script should create an
+otherwise absent `build-ran` file in its workspace root. The allowed fixture
+should pass all approved policy checks. The young fixture should add an exact
+locked release below the approved minimum age while leaving at least one
+independent policy check able to pass. Prepare each fixture's exact base, policy
+and caches ahead of time.
+
+The adapter is a trusted executable that accepts `WORKSPACE BASE_SHA`. Configure
+your actual runner with `BARBICAN_TEST_INSTALL_DIR` and
+`BARBICAN_TEST_EXPECTED_VERSION` from the harness. Retain its ordinary
+verification and invocation paths. Look up fixture policy and evaluator inputs
+in trusted setup. Have the adapter relay the comparison JSON on stdout, send
+progress and build output to stderr, and build the fixture only after a
+successful comparison. An installation refusal exits nonzero before emitting
+any comparison report. The harness checks wrong-version refusal, refusal of a
+tampered disposable copy, absence of the build marker for unavailable baseline
+and age rejection, and presence of the marker for the allowed fixture.
+For a local adapter that propagates `TMPDIR` to the checker, add
+`--check-cancellation` to interrupt an active comparison and check that the
+build stays blocked. For a remote adapter, exercise cancellation in the remote
+runner as part of its qualification.
+
+```sh
+python3 scripts/verify-comparison-consumer.py \
+  --adapter "$TRUSTED_ADAPTER" --install-dir "$VERIFIED_INSTALL" --version "$VERSION" \
+  --allowed-workspace "$ALLOWED_WORKSPACE" --allowed-base "$ALLOWED_BASE" \
+  --young-workspace "$YOUNG_WORKSPACE" --young-base "$YOUNG_BASE"
+```

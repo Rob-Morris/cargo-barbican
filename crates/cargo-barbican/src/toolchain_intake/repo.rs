@@ -76,7 +76,7 @@ impl RepoContext {
     }
 }
 
-pub(super) fn scaffold_root(root: &Path) -> Result<PathBuf> {
+pub(crate) fn scaffold_root(root: &Path) -> Result<PathBuf> {
     let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
     let manifest = read_optional(&root, Path::new("Cargo.toml"))?
         .ok_or("explicit repository has no Cargo.toml")?;

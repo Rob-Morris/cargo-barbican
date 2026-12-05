@@ -5,6 +5,7 @@ use barbican::BarbicanConfig;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub(crate) struct OriginContext {
     pub root: PathBuf,
@@ -58,7 +59,7 @@ pub(crate) struct Context {
     pub current: PathBuf,
     pub origin: Option<OriginContext>,
     pub stores: Stores,
-    pub budget: Budget,
+    pub budget: Arc<Budget>,
     explicit_origin: bool,
 }
 impl Context {
@@ -68,7 +69,17 @@ impl Context {
         data: Option<&Path>,
         cache: Option<&Path>,
     ) -> Result<Self> {
-        let budget = Budget::new(true)?;
+        Self::capture_with_budget(current, repo, data, cache, Arc::new(Budget::new(true)?))
+    }
+
+    pub fn capture_with_budget(
+        current: &Path,
+        repo: Option<&Path>,
+        data: Option<&Path>,
+        cache: Option<&Path>,
+        budget: Arc<Budget>,
+    ) -> Result<Self> {
+        budget.check()?;
         let current = fs::canonicalize(current).map_err(err)?;
         if !current.is_dir() {
             return Err("IOC invocation context is not a directory".into());

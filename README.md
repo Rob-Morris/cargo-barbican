@@ -1,6 +1,6 @@
 # cargo-barbican
 
-[![CI](https://github.com/Rob-Morris/cargo-barbican/actions/workflows/ci.yml/badge.svg)](https://github.com/Rob-Morris/cargo-barbican/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.47.1-blue)](docs/CHANGELOG.md) [![Docs](https://img.shields.io/badge/docs-repo-brightgreen.svg)](docs/README.md) [![Rust](https://img.shields.io/badge/Rust-1.95.0-fc8d62?logo=rust&logoColor=white)](https://blog.rust-lang.org/2026/04/16/Rust-1.95.0/) [![Install](https://img.shields.io/badge/install-verified%20binary-B7410E?logo=rust&logoColor=white)](docs/user/integration.md)
+[![CI](https://github.com/Rob-Morris/cargo-barbican/actions/workflows/ci.yml/badge.svg)](https://github.com/Rob-Morris/cargo-barbican/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.48.0-blue)](docs/CHANGELOG.md) [![Docs](https://img.shields.io/badge/docs-repo-brightgreen.svg)](docs/README.md) [![Rust](https://img.shields.io/badge/Rust-1.95.0-fc8d62?logo=rust&logoColor=white)](https://blog.rust-lang.org/2026/04/16/Rust-1.95.0/) [![Install](https://img.shields.io/badge/install-verified%20binary-B7410E?logo=rust&logoColor=white)](docs/user/integration.md)
 
 `cargo barbican` is a Cargo subcommand that makes it easier for Rust projects to
 manage dependency risk and defend against supply-chain attacks. It gives a Rust
@@ -25,6 +25,8 @@ Use it to:
 - inspect exact crates.io candidates before adding them
 - classify dependency diffs as `routine-safe`, `elevated-risk`, or `policy-violating`
 - enforce checked-in reviewed-target policy before build/test execution
+- [compare a resolved dependency change](docs/user/comparison.md) against
+  an exact baseline and collect evidence before running build or test code
 - [review and explicitly accept Rust toolchains](docs/user/toolchains.md) before
   installation or execution on qualified native routes
 - [review Cargo-installed tools](docs/user/cargo-tools.md), explicitly accept
@@ -118,7 +120,7 @@ gh api --hostname github.com -H 'Accept: application/vnd.github.raw+json' \
   'repos/Rob-Morris/cargo-barbican/contents/scripts/install-barbican.sh?ref=383f8442e2e8e22c95c6a43094680f5dd13d9057' \
   > "$bootstrap/install-barbican.sh"
 # Review the downloaded pinned source before continuing.
-version=0.47.1
+version=0.48.0
 mkdir -p "$HOME/.local/barbican"
 sh "$bootstrap/install-barbican.sh" --version "$version" --install-dir "$HOME/.local/barbican/$version"
 "$HOME/.local/barbican/$version/bin/cargo-barbican" --version
@@ -144,7 +146,7 @@ steps:
   - uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
     id: barbican
     with:
-      version: 0.47.1
+      version: 0.48.0
 ```
 
 Use `steps.barbican.outputs.executable` for checker commands. The action also
@@ -158,7 +160,7 @@ Source compilation is an explicit option. Use already trusted stable Rust
 an unaccepted repository compiler:
 
 ```sh
-cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.47.1
+cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.48.0
 ```
 
 Neither route bootstraps trust in its own verifier/compiler. Keep exact pins;

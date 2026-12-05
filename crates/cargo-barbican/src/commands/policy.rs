@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod admission_ci;
+mod ci_bootstrap;
+mod comparison_ci;
 
 use barbican::{BarbicanConfig, ExactRustToolchainChannel, parse_reviewed_targets_toml};
 
@@ -51,7 +53,7 @@ const GITHUB_WORKFLOW_PATH: &str = ".github/workflows/barbican.yml";
 /// so the workflow's own `${{ ... }}` expressions pass through verbatim rather
 /// than colliding with Rust's format braces. Third-party actions are pinned by
 /// full commit SHA to match the repo's own dogfooded `ci.yml`.
-const GITHUB_CI_WORKFLOW: &str = r#"# Synced from cargo-barbican v0.47.1
+const GITHUB_CI_WORKFLOW: &str = r#"# Synced from cargo-barbican v0.48.0
 #
 # cargo-barbican CI enforcement gate.
 #
@@ -98,7 +100,7 @@ jobs:
         name: Set up the exact verified Barbican release
         uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
         with:
-          version: 0.47.1
+          version: 0.48.0
       - id: toolchain
         name: Install the pinned Rust toolchain
         # Reads rust-toolchain.toml; pin your toolchain there for reproducible gates.
@@ -402,7 +404,9 @@ test "$(command -v cargo-barbican)" = "$barbican_bin/cargo-barbican"
         .is_some_and(|config| config.toolchain.require_admission);
     let mut existing_workflow = None;
     if args.ci.is_some() {
-        let path = Path::new(if admission_enabled || ci_bootstrap.is_some() {
+        let path = Path::new(if args.ci_comparison.is_some() {
+            comparison_ci::WORKFLOW_PATH
+        } else if admission_enabled || ci_bootstrap.is_some() {
             admission_ci::WORKFLOW_PATH
         } else {
             GITHUB_WORKFLOW_PATH
@@ -412,7 +416,13 @@ test "$(command -v cargo-barbican)" = "$barbican_bin/cargo-barbican"
         } else if barbican_pin.is_err() {
             Err("requires a valid Barbican release pin".into())
         } else if !config_ok {
-            Err("requires valid barbican.toml before selecting legacy or admission CI".into())
+            Err("requires valid barbican.toml before selecting a CI profile".into())
+        } else if let Some(profile) = &args.ci_comparison {
+            comparison_ci::render(
+                current_dir,
+                &current_dir.join(profile),
+                config.as_ref().expect("validated config"),
+            )
         } else if admission_enabled
             && config
                 .as_ref()
@@ -453,7 +463,7 @@ test "$(command -v cargo-barbican)" = "$barbican_bin/cargo-barbican"
         }
     }
 
-    report.render(args.ci, args.pre_commit_hook, admission_enabled, stdout)?;
+    report.render(args, admission_enabled, stdout)?;
 
     if let Some((path, workflow)) = existing_workflow {
         writeln!(stdout, "\nThe {} workflow was not written because a file already exists there. Its intended contents are:\n\n{workflow}", path.display()).map_err(CommandError::Io)?;
@@ -773,8 +783,7 @@ impl InitReport {
 
     fn render(
         &self,
-        ci: Option<CiSystem>,
-        pre_commit_hook: bool,
+        args: &PolicyInitArgs,
         admission_enabled: bool,
         stdout: &mut dyn Write,
     ) -> Result<(), CommandError> {
@@ -807,11 +816,13 @@ impl InitReport {
                 "\nResolve the blocked scaffold item(s), then rerun `cargo barbican self init`."
             )
             .map_err(CommandError::Io)?;
+        } else if args.ci_comparison.is_some() {
+            writeln!(stdout, "\nReview {} and protect the immutable controller tag before dispatch. A maintainer supplies the independently verified PR head and base. The isolated runner owns build approval.", comparison_ci::WORKFLOW_PATH).map_err(CommandError::Io)?;
         } else if admission_enabled {
             writeln!(stdout, "\nNext steps:\n- Use an already trusted direct cargo-barbican executable for review and explicit local acceptance before installing or probing the target compiler.\n- Review the generated admission workflow and its immutable provider/approved-input revisions, then configure protected controller tags and maintainer execution policy before dispatch.\n- A maintainer-dispatched run is not an automatic candidate-SHA required check. Existing workflows remain consumer-owned.")
                 .map_err(CommandError::Io)?;
         } else {
-            let ci_step = match ci {
+            let ci_step = match args.ci {
                 Some(CiSystem::Github) => format!(
                     "- Review {GITHUB_WORKFLOW_PATH}, then configure required CI checks and branch protection; review policy/workflow changes."
                 ),
@@ -827,8 +838,17 @@ impl InitReport {
         }
 
         let version = env!("CARGO_PKG_VERSION");
-        writeln!(stdout, "For a custom runner, use self status to check the configured pin and installation. Provision trusted scanners and run exact-base age-lock before compiling. Witness the checker path inside the normal runner. {}", versioned_guide(version, "docs/user/integration.md#custom-comparison-runner")).map_err(CommandError::Io)?;
-        if ci.is_some() {
+        if args.ci_comparison.is_none() {
+            writeln!(stdout, "For a custom runner, use self status to check the configured pin and installation. Provision trusted scanners and run exact-base age-lock before compiling. Witness the checker path inside the normal runner. {}", versioned_guide(version, "docs/user/integration.md#custom-comparison-runner")).map_err(CommandError::Io)?;
+        }
+        if args.ci_comparison.is_some() {
+            writeln!(
+                stdout,
+                "Protected comparison and isolated runner handoff: {}",
+                versioned_guide(version, "docs/user/ci.md#maintainer-dispatched-comparison")
+            )
+            .map_err(CommandError::Io)?;
+        } else if args.ci.is_some() {
             writeln!(
                 stdout,
                 "\nCI setup and admission bootstrap: {}",
@@ -842,7 +862,7 @@ impl InitReport {
             versioned_guide(version, "docs/user/adoption.md")
         )
         .map_err(CommandError::Io)?;
-        if pre_commit_hook {
+        if args.pre_commit_hook {
             writeln!(stdout, "Hook outcome is listed above. Any new {PRE_COMMIT_HOOK_PATH} is non-executable; review before explicit activation after adoption. Existing regular files are preserved, not certified complete or disabled.")
                 .map_err(CommandError::Io)?;
         } else {
@@ -924,7 +944,7 @@ mod tests {
         );
         assert!(!GITHUB_CI_WORKFLOW.contains("cargo barbican inventory --enforce"));
         assert!(GITHUB_CI_WORKFLOW.contains("cargo install --locked"));
-        assert!(GITHUB_CI_WORKFLOW.contains("version: 0.47.1"));
+        assert!(GITHUB_CI_WORKFLOW.contains("version: 0.48.0"));
         assert!(
             GITHUB_CI_WORKFLOW
                 .contains("Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057")

@@ -1,6 +1,5 @@
+use super::ci_bootstrap::{self, hex, safe_name};
 use serde::Deserialize;
-use std::fs;
-use std::io::Read;
 use std::path::Path;
 
 pub(super) const WORKFLOW_PATH: &str = ".github/workflows/barbican-admission.yml";
@@ -21,45 +20,22 @@ struct Bootstrap {
 }
 
 pub(super) fn render(path: &Path) -> Result<String, String> {
-    let metadata =
-        fs::symlink_metadata(path).map_err(|e| format!("read CI bootstrap configuration: {e}"))?;
-    if !metadata.is_file() || metadata.len() > 16 * 1024 {
-        return Err("CI bootstrap configuration must be a bounded regular non-symlink file".into());
-    }
-    let mut text = String::new();
-    fs::File::open(path)
-        .map_err(|e| e.to_string())?
-        .take(16 * 1024 + 1)
-        .read_to_string(&mut text)
-        .map_err(|e| e.to_string())?;
-    if text.len() > 16 * 1024 {
-        return Err("CI bootstrap configuration exceeds byte limit".into());
-    }
-    render_text(&text)
+    render_text(&ci_bootstrap::read(path)?)
 }
 
 fn render_text(text: &str) -> Result<String, String> {
     let config: Bootstrap = serde_json::from_str(text)
         .map_err(|e| format!("invalid CI bootstrap configuration: {e}"))?;
-    if config.schema_version != 1 {
-        return Err("unsupported CI bootstrap schema_version".into());
-    }
-    for repository in [&config.provider_repository, &config.approved_repository] {
-        let parts: Vec<_> = repository.split('/').collect();
-        if parts.len() != 2 || parts.iter().any(|part| !safe_name(part)) {
-            return Err("CI bootstrap repositories must be explicit owner/repository names".into());
-        }
-    }
-    for revision in [&config.provider_revision, &config.approved_revision] {
-        if !hex(revision, 40) {
-            return Err("CI bootstrap revisions must be full lowercase 40-hex commits".into());
-        }
-    }
+    ci_bootstrap::validate_controller(
+        config.schema_version,
+        &config.controller_tag,
+        &config.provider_repository,
+        &config.provider_revision,
+        &config.approved_repository,
+        &config.approved_revision,
+    )?;
     if !hex(&config.review_id, 64) {
         return Err("CI bootstrap review_id must be an exact lowercase SHA256".into());
-    }
-    if !safe_name(&config.controller_tag) {
-        return Err("CI controller_tag must be a single safe immutable tag name".into());
     }
     if !config.provider_script.ends_with(".sh")
         || config.provider_script.len() > 256
@@ -90,26 +66,10 @@ fn render_text(text: &str) -> Result<String, String> {
     Ok(workflow)
 }
 
-fn safe_name(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 100
-        && !value.starts_with(['.', '-'])
-        && !value.ends_with('.')
-        && !value.contains("..")
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-}
-fn hex(value: &str, len: usize) -> bool {
-    value.len() == len
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::CommandExt;
     use std::process::Command;
@@ -128,6 +88,7 @@ mod tests {
             ("ci/provision.sh", "ci/provision.sh;exit"),
             ("barbican-ci-v1", "-option"),
             ("barbican-ci-v1", "tag/branch"),
+            ("barbican-ci-v1", "controller.lock"),
             (&"a".repeat(40), "main"),
             (&"c".repeat(64), "short"),
             ("\"schema_version\":1", "\"schema_version\":2"),

@@ -13,6 +13,7 @@ hardening.
 - [Exact IOC Review](ioc.md) — original-source findings, explicit review and scoped authority
 - [Reviewed Cargo Tools](cargo-tools.md) — exact install-graph review, explicit acceptance, ordinary Cargo installation and actual consumer checks
 - [Integration](integration.md) — install, template, and re-sync model
+- [Dependency comparison](comparison.md) — pre-build evidence and custom-runner conformance
 - [CI](ci.md) — legacy CI, protected-controller admission bootstrap and pre-commit hooks
 - [Operations](operations.md) — failing audits, lockfile recovery, routine updates and family lifecycle
 - [Hardening](hardening.md) — making the barbican gate hard to bypass
