@@ -1,4 +1,4 @@
-# Synced from cargo-barbican v0.49.0
+# Synced from cargo-barbican v0.49.1
 # Dispatch from an independently approved, immutable protected tag.
 # Each run records evidence on that controller ref. The consumer owns build approval.
 name: Barbican protected comparison

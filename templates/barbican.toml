@@ -1,4 +1,4 @@
-# Synced from cargo-barbican v0.49.0
+# Synced from cargo-barbican v0.49.1
 # Review and edit this local policy after copying or running `cargo barbican policy init`.
 
 [release_age]

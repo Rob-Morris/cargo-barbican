@@ -50,6 +50,8 @@ jobs:
   native_evaluators:
     needs: candidate
     uses: ./.github/workflows/verify-native.yml
+    with:
+      use-cache: false
 
   compare_notices:
     needs: [candidate, payloads]

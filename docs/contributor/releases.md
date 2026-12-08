@@ -38,7 +38,7 @@ and [notice custody](../dependency-reviews/2026-11-25-binary-distribution-notice
    `sh scripts/check_release_tag.sh <commit>`, then deliberately push that tag.
    Annotated tags, prereleases, non-main commits, unprotected refs, incoherent
    version notes or missing rehearsal evidence refuse before building.
-5. Observe fresh canonical verification on Linux and qualified macOS26, native
+5. Observe fresh canonical verification on Ubuntu24.04 and macOS26, native
    builds on Ubuntu22.04 and ARM64 macOS15, and direct captured-payload native
    checks/adoption on Ubuntu22/24 and macOS15/26. Minimum-host checker startup
    does not expand native Rustup intake qualification. Other platforms remain
@@ -78,9 +78,12 @@ git push origin "$candidate:refs/heads/release-candidate/vX.Y.Z"
 sh scripts/check-release-rehearsal.sh "$candidate"
 ```
 
-The rehearsal requires the same canonical verification and complete native
-Rust evaluator matrix as ordinary CI, on the exact candidate commit. It
-shares the two production builders and the four native payload checks,
+Ordinary CI, rehearsal and the tag gate share the canonical verification
+workflow on Ubuntu24.04 and macOS26. Rehearsal and the tag gate both run it
+without build or scanner caches. CI and rehearsal exercise the complete
+native evaluator matrix. The tag gate requires that matrix to have passed
+for the exact commit and runs the default Cargo-tool journey again.
+Rehearsal also shares the two production builders and the four native payload checks,
 including exact linkage, runtime and scanner-backed adoption. It also
 combines the two receipts to verify notice agreement. It selects the highest
 immutable stable public version below the candidate once for the matrix.
@@ -105,6 +108,9 @@ protected tag and still checks installation of that newly published release.
 
 Rerun **all jobs**, not failed jobs alone. Artifacts and receipts bind the current
 run attempt; stale successful builders cannot stand in for a fresh attempt.
+If a protected tag fails before publication and needs a source fix, leave the
+tag in place. Cut a new version and rehearse the corrected commit before
+tagging it.
 Transport artifacts are attempt-scoped, retained for seven days, and never
 replace policy evidence. The v8 downloader can warn about a missing subset of
 IDs, so raw-file/directory cardinality checks remain mandatory. Single-artifact

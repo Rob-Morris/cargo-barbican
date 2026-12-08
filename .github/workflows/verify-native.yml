@@ -2,6 +2,15 @@ name: Verify native Barbican workflows
 
 on:
   workflow_call:
+    inputs:
+      use-cache:
+        description: Restore compiled test and scanner tooling caches
+        type: boolean
+        default: true
+      qualify-all-evaluators:
+        description: Exercise both native routes on every qualified Rust release
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -35,7 +44,9 @@ jobs:
       - name: Install toolchain from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+        if: inputs.use-cache
       - name: Cache audit tools
+        if: inputs.use-cache
         id: tool-cache
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
@@ -59,4 +70,8 @@ jobs:
       - name: Required real-scanner adoption journey
         run: sh scripts/verify-adoption.sh
       - name: Qualify native Rust evaluators on this host
+        if: inputs.qualify-all-evaluators
         run: python3 -B scripts/verify-native-rust-matrix.py
+      - name: Verify Cargo tools using the default evaluator
+        if: ${{ !inputs.qualify-all-evaluators }}
+        run: sh scripts/verify-cargo-tools.sh

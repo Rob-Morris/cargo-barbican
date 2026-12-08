@@ -47,7 +47,7 @@ steps:
   - id: barbican
     uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
     with:
-      version: 0.49.0
+      version: 0.49.1
 ```
 
 Use the exact `steps.barbican.outputs.executable` for checker commands. Pin and
@@ -56,7 +56,7 @@ remains an explicit alternative. Use the already trusted stable Rust 1.95.0
 compiler:
 
 ```sh
-cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.49.0
+cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.49.1
 cargo install --locked cargo-deny@0.19.6 cargo-audit@0.22.1
 ```
 
@@ -161,7 +161,9 @@ the chosen version and approve its exact digest before enabling the profile.
 ```
 
 Select `macos-26` for macOS ARM64 or `ubuntu-24.04` for Linux x86-64.
-Use a fresh hosted runner. Source repositories must be readable with the
+Use a fresh hosted runner with trusted Python 3.11 or newer on PATH. The
+controller reads the approved Rust pin with Python's standard TOML parser.
+Source repositories must be readable with the
 dispatch job's read-only repository token. A public provider can serve private
 consumers. Cross-repository private access needs separate operator setup
 outside this profile.
@@ -376,7 +378,7 @@ after a test-gate failure; consumers still need their own deployment review.
 ## Worked example
 
 ```yaml
-# Synced from cargo-barbican v0.49.0
+# Synced from cargo-barbican v0.49.1
 #
 # cargo-barbican CI enforcement gate.
 #
@@ -426,7 +428,7 @@ jobs:
         name: Set up the exact verified Barbican release
         uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
         with:
-          version: 0.49.0
+          version: 0.49.1
       - id: toolchain
         name: Install the pinned Rust toolchain
         # Reads rust-toolchain.toml; pin your toolchain there for reproducible gates.
@@ -592,7 +594,7 @@ jobs:
       - id: barbican
         uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
         with:
-          version: 0.49.0
+          version: 0.49.1
       - run: rustup toolchain install
       - run: cargo install --locked cargo-deny@0.19.6 cargo-audit@0.22.1
       - run: cargo fetch --locked
@@ -680,7 +682,7 @@ copy only to an absent destination:
 
 ```sh
 barbican_source=$(mktemp -d) &&
-git clone --depth 1 --branch v0.49.0 \
+git clone --depth 1 --branch v0.49.1 \
   https://github.com/Rob-Morris/cargo-barbican "$barbican_source/upstream" &&
 cat "$barbican_source/upstream/templates/hooks/pre-commit"
 ```

@@ -48,29 +48,10 @@ jobs:
 
   verify:
     needs: preflight
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, macos-26]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
-      - run: sh scripts/check_vendored_source.sh
-      - name: Provision reviewed macOS native fixture evaluator
-        if: runner.os == 'macOS'
-        run: |
-          evaluator=$(sh scripts/provision-native-test-evaluator.sh "$RUNNER_TEMP/barbican-native-evaluator")
-          printf 'BARBICAN_TEST_RUSTUP=%s\n' "$evaluator" >> "$GITHUB_ENV"
-      - run: rustup toolchain install
-      - name: Provision already reviewed scanner versions
-        run: cargo install --locked --root "$RUNNER_TEMP/barbican-scanners" cargo-audit@0.22.1 cargo-deny@0.19.6
-      - run: echo "$RUNNER_TEMP/barbican-scanners/bin" >> "$GITHUB_PATH"
-      - run: cargo fetch --locked
-      - run: sh scripts/verify.sh
-      - run: sh scripts/verify-adoption.sh
-      - run: sh scripts/verify-cargo-tools.sh
+    uses: ./.github/workflows/verify-native.yml
+    with:
+      use-cache: false
+      qualify-all-evaluators: false
 
   payloads:
     needs: [preflight, verify]
