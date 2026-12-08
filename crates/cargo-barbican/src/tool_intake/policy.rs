@@ -148,23 +148,21 @@ pub(crate) fn load_exceptions(
                 .bytes()
                 .to_vec()
         };
-        let kind: Value = serde_json::from_slice(&bytes).map_err(err)?;
-        if kind.get("record_kind").is_some() {
-            let reference: super::ioc_exception::ToolIocRecordReference =
-                serde_json::from_slice(&bytes).map_err(err)?;
-            let exception = reference.load(ctx, budget)?;
-            if exception.policy_sha256 != *policy_sha256 || !ioc_exceptions.insert(exception) {
-                return Err("duplicate or wrong-policy tool IOC exception".into());
+        use super::ioc_exception::{DecodedException, decode_exception, read_record};
+        match decode_exception(&bytes, |path| read_record(ctx, Path::new(path), budget))? {
+            DecodedException::Ioc(exception) => {
+                if exception.policy_sha256 != *policy_sha256 || !ioc_exceptions.insert(exception) {
+                    return Err("duplicate or wrong-policy tool IOC exception".into());
+                }
             }
-            continue;
-        }
-        let exception: ToolException = serde_json::from_slice(&bytes).map_err(err)?;
-        exception.validate().map_err(err)?;
-        if exception.policy_sha256 != *policy_sha256 {
-            return Err("tool exception binds another base origin policy".into());
-        }
-        if !tool_exceptions.insert(exception) {
-            return Err("duplicate tool exception".into());
+            DecodedException::Tool(exception) => {
+                if exception.policy_sha256 != *policy_sha256 {
+                    return Err("tool exception binds another base origin policy".into());
+                }
+                if !tool_exceptions.insert(exception) {
+                    return Err("duplicate tool exception".into());
+                }
+            }
         }
     }
     Ok((tool_exceptions, ioc_exceptions))

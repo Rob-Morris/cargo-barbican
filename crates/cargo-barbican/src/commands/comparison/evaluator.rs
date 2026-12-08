@@ -500,7 +500,7 @@ impl<'a> Evaluation<'a> {
             "cargo_audit_version":self.audit.as_ref().map(|_| "0.22.1")})
     }
 
-    fn require_root(&self, cwd: &Path) -> Result<()> {
+    pub(super) fn require_root(&self, cwd: &Path) -> Result<()> {
         self.budget.check()?;
         if cwd != self.repo {
             return Err("comparison runner received a different workspace root".into());
@@ -642,7 +642,7 @@ impl CommandRunner for Evaluation<'_> {
     fn environment_variable(&self, name: &str) -> Option<OsString> {
         self.environment.get(OsStr::new(name)).cloned()
     }
-    fn delegate_available(&self, delegate: Delegate) -> RunnerResult<bool> {
+    fn delegate_available(&self, delegate: Delegate, _: &Path, _: &Path) -> RunnerResult<bool> {
         self.budget.check().map_err(runner_error)?;
         Ok(match delegate {
             Delegate::CargoDeny => true,
@@ -655,8 +655,8 @@ impl CommandRunner for Evaluation<'_> {
     fn cargo_metadata_frozen(&self, cwd: &Path) -> RunnerResult<String> {
         self.cargo_metadata(cwd)
     }
-    fn cargo_metadata_frozen_for_observation(&self, cwd: &Path) -> RunnerResult<String> {
-        self.cargo_metadata(cwd)
+    fn cargo_metadata_frozen_for_inventory(&self, _: &Path, _: &[String]) -> Result<String> {
+        Err("comparison inventory consumes captured graph facts".into())
     }
     fn cargo_deny_json(
         &self,

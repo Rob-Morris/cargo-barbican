@@ -8,6 +8,17 @@ tests the candidate. The caller owns any later execution and isolation.
 A GitHub consumer can generate a protected maintainer-dispatched controller
 with explicit checker, provider, policy and IOC selection. [GitHub setup](ci.md#maintainer-dispatched-comparison)
 
+Repositories governing installed Cargo tools can run dependency comparison before
+checking tool admission. Include every declared tool bundle and exception record
+in the approved policy directory, including underlying IOC review files.
+Protected comparison in v0.48.0 through v0.49.1 refuses repositories with
+installed-tool governance. For these repositories, select a newer verified
+checker that reports the installed-tool admission coverage field.
+A passing comparison reports `coverage.installed_tool_admission` as
+`not_performed`. Before invoking a governed tool, run `tool admission-check`
+for the exact installation and consumer selection. Required compiler admission
+still blocks protected comparison. [Cargo tool admission](cargo-tools.md#check-installation-and-actual-consumer-selection)
+
 ## Prepare the inputs
 
 From a trusted launcher, list the exact Rust versions eligible for comparison

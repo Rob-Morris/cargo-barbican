@@ -930,9 +930,39 @@ fn standalone_age_override_is_explicit_on_every_operation_not_a_saved_waiver() {
 fn cancellation_during_context_install_preserves_binding_and_intent_history() {
     use clap::Parser;
     use std::sync::atomic::AtomicBool;
-    if !super::installation::isolated_native_fixture(
-        "toolchain_intake::workflow_tests::cancellation_during_context_install_preserves_binding_and_intent_history",
-    ) {
+    const TEST: &str = "toolchain_intake::workflow_tests::cancellation_during_context_install_preserves_binding_and_intent_history";
+    const INVENTORY_CONTEXT: &str = "BARBICAN_TEST_INSTALLED_INVENTORY_CONTEXT";
+    if !super::installation::isolated_native_fixture(TEST) {
+        return;
+    }
+    if let Some(root) = std::env::var_os(INVENTORY_CONTEXT).map(PathBuf::from) {
+        let cli = crate::cli::Cli::try_parse_from([
+            "cargo-barbican",
+            "--repo",
+            "repo",
+            "--data-dir",
+            "cancellation-data",
+            "--cache-dir",
+            "cancellation-cache",
+            "inventory",
+            "--enforce",
+        ])
+        .unwrap();
+        let checked =
+            super::frontend::gate_preflight(&cli, &root, barbican::OffsetDateTime::now_utc())
+                .unwrap()
+                .unwrap();
+        assert_eq!(checked.root, root.join("repo"));
+        let bin = root.join("rustup/toolchains/1.99.1-aarch64-apple-darwin/bin");
+        assert_eq!(checked.admitted_bin.as_deref(), Some(bin.as_path()));
+        // These signed test archives deliberately contain no native compiler or Cargo.
+        assert!(
+            crate::inventory_launch::InstalledTools::select(
+                &checked.root,
+                checked.admitted_bin.as_deref()
+            )
+            .is_err()
+        );
         return;
     }
     let evaluator = PathBuf::from(
@@ -1016,6 +1046,22 @@ fn cancellation_during_context_install_preserves_binding_and_intent_history() {
                     now,
                 )
                 .unwrap();
+            let inventory = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env_clear()
+                .env("BARBICAN_NATIVE_FIXTURE_CHILD", "1")
+                .env(INVENTORY_CONTEXT, &fixture.root)
+                .env("HOME", &fixture.root)
+                .env("RUSTUP_HOME", &home)
+                .env("PATH", "/usr/bin:/bin")
+                .current_dir(&fixture.root)
+                .output()
+                .unwrap();
+            assert!(
+                inventory.status.success(),
+                "{}",
+                String::from_utf8_lossy(&inventory.stderr)
+            );
             assert!(binding.is_file());
         }
         let before = fs::read(&binding).ok();

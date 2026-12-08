@@ -43,18 +43,20 @@ pub(super) fn render(root: &Path, path: &Path, config: &BarbicanConfig) -> Resul
         format!("Comparison CI requires an eligible exact channel in the repository rust-toolchain.toml. {detail}")
     })?
     .release;
+
     let targets =
         crate::commands::load_reviewed_targets(root, Path::new(REVIEWED_TARGETS_CONFIG_FILE))
             .map_err(|error| error.to_string())?;
-    if crate::commands::comparison::requires_installed_admission(config)
-        || targets.is_some_and(|targets| !targets.rust_tools().is_empty())
-    {
-        return Err("comparison CI cannot establish installed tool or toolchain admission".into());
+    if config.toolchain.require_admission {
+        return Err("comparison CI cannot establish required compiler admission".into());
     }
-    render_text(&ci_bootstrap::read(path)?, release)
+    let tool_governance = config.tools.admission_scope.is_some()
+        || !config.tools.exception_records.is_empty()
+        || targets.is_some_and(|targets| !targets.rust_tools().is_empty());
+    render_text(&ci_bootstrap::read(path)?, release, tool_governance)
 }
 
-fn render_text(text: &str, release: &str) -> Result<String, String> {
+fn render_text(text: &str, release: &str, tool_governance: bool) -> Result<String, String> {
     let config: Profile =
         serde_json::from_str(text).map_err(|e| format!("invalid comparison profile: {e}"))?;
     ci_bootstrap::validate_controller(
@@ -66,6 +68,13 @@ fn render_text(text: &str, release: &str) -> Result<String, String> {
         &config.approved_revision,
     )?;
     crate::commands::parse_barbican_version(&config.checker_version)?;
+    let version = config
+        .checker_version
+        .split('.')
+        .map(|part| part.parse::<u64>().unwrap_or(u64::MAX));
+    if tool_governance && version.cmp([0, 49, 1]) != std::cmp::Ordering::Greater {
+        return Err("comparison CI with installed-tool governance requires a verified checker newer than v0.49.1".into());
+    }
     if !ci_bootstrap::hex(&config.checker_sha256, 64) {
         return Err(
             "comparison checker_sha256 must be a full lowercase native executable SHA256".into(),

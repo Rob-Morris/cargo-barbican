@@ -36,7 +36,9 @@ jobs:
         with:
           persist-credentials: false
       - run: sh scripts/check_vendored_source.sh
-      - run: rustup toolchain install
+      - run: |
+          rustup toolchain install 1.95.0 --component rustfmt --component clippy
+          rustup default 1.95.0
       - run: cargo fetch --locked
       - name: Locked native release build and full notices
         shell: bash
@@ -88,7 +90,9 @@ jobs:
         with:
           persist-credentials: false
       - run: sh scripts/check_vendored_source.sh
-      - run: rustup toolchain install
+      - run: |
+          rustup toolchain install 1.95.0 --component rustfmt --component clippy
+          rustup default 1.95.0
       - run: cargo fetch --locked
       - name: Locked native release build and full notices
         shell: bash
@@ -157,7 +161,9 @@ jobs:
             "$RUNNER_TEMP/payloads/$RELEASE_TARGET/cargo-barbican-v$RELEASE_VERSION-$RELEASE_TARGET" \
             "$RELEASE_VERSION" "$BASELINE"
       - run: sh scripts/check_vendored_source.sh
-      - run: rustup toolchain install
+      - run: |
+          rustup toolchain install 1.95.0 --component rustfmt --component clippy
+          rustup default 1.95.0
       - name: Provision independently reviewed scanner for actual payload adoption
         run: cargo install --locked --root "$RUNNER_TEMP/barbican-adoption-scanner" cargo-deny@0.19.6
       - name: Run real adoption journeys with the exact transported release executable

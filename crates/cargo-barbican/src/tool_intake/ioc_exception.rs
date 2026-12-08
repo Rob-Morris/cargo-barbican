@@ -20,18 +20,22 @@ pub(crate) struct ToolIocRecordReference {
     record_sha256: Sha256Digest,
 }
 impl ToolIocRecordReference {
-    pub fn load(&self, ctx: &Context, budget: &Budget) -> Result<ToolIocException> {
+    fn decode<E: From<String>>(
+        &self,
+        read: impl FnOnce(&str) -> std::result::Result<Vec<u8>, E>,
+    ) -> std::result::Result<ToolIocException, E> {
         if self.record_kind != "ioc" || self.schema_version != 1 {
-            return Err("unsupported tool IOC reference schema".into());
+            return Err("unsupported tool IOC reference schema".to_owned().into());
         }
         self.subject_id
             .require_kind(RecordKind::Subject)
             .map_err(err)?;
         ioc::relative_path(&self.record)?;
-        let bytes = read_record(ctx, Path::new(&self.record), budget)?;
+        let bytes = read(&self.record)?;
         if ioc::digest(&bytes) != self.record_sha256 {
             return Err(
                 "tool IOC review record changed; explicitly review and republish its reference"
+                    .to_owned()
                     .into(),
             );
         }
@@ -45,11 +49,31 @@ impl ToolIocRecordReference {
     }
 }
 
+pub(crate) enum DecodedException {
+    Tool(ToolException),
+    Ioc(ToolIocException),
+}
+
+pub(crate) fn decode_exception<E: From<String>>(
+    bytes: &[u8],
+    read: impl FnOnce(&str) -> std::result::Result<Vec<u8>, E>,
+) -> std::result::Result<DecodedException, E> {
+    let kind: Value = serde_json::from_slice(bytes).map_err(err)?;
+    if kind.get("record_kind").is_some() {
+        let reference: ToolIocRecordReference = serde_json::from_slice(bytes).map_err(err)?;
+        reference.decode(read).map(DecodedException::Ioc)
+    } else {
+        let record: ToolException = serde_json::from_slice(bytes).map_err(err)?;
+        record.validate().map_err(err)?;
+        Ok(DecodedException::Tool(record))
+    }
+}
+
 pub(crate) fn report_path(review: &RecordId) -> PathBuf {
     PathBuf::from(format!("cargo-tools/v1/ioc-reports/{}.json", review.sha256))
 }
 
-fn read_record(ctx: &Context, path: &Path, budget: &Budget) -> Result<Vec<u8>> {
+pub(super) fn read_record(ctx: &Context, path: &Path, budget: &Budget) -> Result<Vec<u8>> {
     if let Some(repo) = &ctx.repo {
         crate::verified_source::read_optional(&repo.root, path, budget)?
             .ok_or("tool IOC authority record missing".into())

@@ -25,6 +25,10 @@ CRATES = {
 }
 POLICY = """[delegates.advisories]
 lockfile_scanner = "both"
+
+[tools]
+admission_scope = "fixture/comparison"
+exception_records = ["tool-exception.json"]
 """
 DENY = """[graph]
 all-features = true
@@ -76,6 +80,7 @@ if (report.get("schema_version") != 1 or report.get("operation") != "gatehouse-c
         or report["checker"]["sha256"] != sys.argv[3]
         or report["coverage"]["ioc_requested"] is not ioc
         or report["coverage"]["execution_authorized"] is not False
+        or report["coverage"]["installed_tool_admission"] != "not_performed"
         or report["coverage"]["metadata"] != dict(locked=True, frozen=True, features="all", target_filter=None)
         or report["coverage"]["scanner"]["all-features"] is not True
         or report["coverage"]["scanner"]["targets"] != [
@@ -148,6 +153,9 @@ itoa = "^1.0.17"
         "rust-toolchain.toml": f'[toolchain]\nchannel = "{release}"\nprofile = "minimal"\n',
         ".cargo/config.toml": '[env]\nMACOSX_DEPLOYMENT_TARGET = { value = "11.0", force = false }\n',
     }
+    if label == "allowed":
+        # The same checkout must also support independent installed-tool admission.
+        del policy_files[".cargo/config.toml"]
     (approved / ".cargo").mkdir()
     for path, data in policy_files.items():
         (workspace / path).write_text(data, encoding="utf-8")
@@ -165,7 +173,28 @@ review_record = "review.md"
 [rust.families.resolved]
 itoa = {{ version = "1.0.18", checksum_sha256 = "{CRATES['1.0.18']}" }}
 """
+    # Comparison binds this opaque bundle by digest. Only tool admission interprets it.
+    bundle = b'{"fixture":"inert tool bundle, no installed executable"}'
+    subject = hashlib.sha256(b"authored fixture tool").hexdigest()
+    review += f"""
+[[rust.tools]]
+subject_id = "cargo-tool:subject:v1:{subject}"
+record = "tool-bundle.json"
+record_sha256 = "{hashlib.sha256(bundle).hexdigest()}"
+"""
+    prose = "Reviewed the authored fixture only and recorded the exact bounded release-age exception."
+    exception = {
+        "subject_id": {"kind": "subject", "schema_version": 1, "sha256": subject},
+        "package": {"name": "fixture-tool", "version": "1.0.0",
+                    "source": {"kind": "crates-io", "archive_sha256": subject}},
+        "policy_sha256": hashlib.sha256(b"fixture origin policy").hexdigest(),
+        "exception": {"kind": "release-age"}, "reviewed_at_utc": 1700000000,
+        "expires_at_utc": 1700003600, "reviewer": "Fixture reviewer",
+        "review_record": prose, "review_record_sha256": hashlib.sha256(prose.encode()).hexdigest(),
+    }
     for path in (workspace, approved):
+        (path / "tool-exception.json").write_text(json.dumps(exception), encoding="utf-8")
+        (path / "tool-bundle.json").write_bytes(bundle)
         (path / "reviewed-targets.toml").write_text(review, encoding="utf-8")
         (path / "review.md").write_text("# Fixture review\n\nExact inert itoa fixture.\n", encoding="utf-8")
     return workspace, base
@@ -240,7 +269,7 @@ def check_unsupported_configuration(adapter, workspace, base, environment, confi
 
 
 def check_policy_mismatch(adapter, workspace, base, environment):
-    review = workspace / "review.md"
+    review = workspace / "tool-exception.json"
     original = review.read_bytes()
     try:
         review.write_bytes(original + b"\nUnapproved fixture changes.\n")
@@ -251,6 +280,20 @@ def check_policy_mismatch(adapter, workspace, base, environment):
             raise SystemExit("policy mismatch reached build")
     finally:
         review.write_bytes(original)
+
+
+def check_required_compiler_admission(adapter, workspace, base, environment):
+    configs = [root / "barbican.toml" for root in (workspace, workspace.parent / f"{workspace.name}-approved")]
+    original = [path.read_bytes() for path in configs]
+    try:
+        for path, content in zip(configs, original):
+            path.write_bytes(content + b"\n[toolchain]\nrequire_admission = true\nadmission_scope = 'fixture'\n")
+        stages = run_fixture_adapter(adapter, workspace, base, environment, "unavailable")
+        if stages.get("policy") != "unavailable" or stages.get("evaluator") != "skipped":
+            raise SystemExit("required compiler admission must stop comparison before evaluator setup")
+    finally:
+        for path, content in zip(configs, original):
+            path.write_bytes(content)
 
 
 def check_unqualified_pin(adapter, workspace, base, environment):
@@ -367,17 +410,32 @@ def main():
                                "BARBICAN_TEST_EXPECTED_VERSION": version}
         check_unsupported_registry(adapter, allowed, allowed_base, adapter_environment)
         check_policy_mismatch(adapter, allowed, allowed_base, adapter_environment)
+        check_required_compiler_admission(adapter, allowed, allowed_base, adapter_environment)
         check_unqualified_pin(adapter, unqualified, unqualified_base, adapter_environment)
-        check_unsupported_configuration(adapter, allowed, allowed_base, adapter_environment,
+        check_unsupported_configuration(adapter, young, young_base, adapter_environment,
                                         "[net]\noffline = true\n")
         if release.startswith("1.100."):
-            check_unsupported_configuration(adapter, allowed, allowed_base, adapter_environment,
+            check_unsupported_configuration(adapter, young, young_base, adapter_environment,
                                             '[registry]\nglobal-min-publish-age = "7 days"\n')
         check_unavailable_ioc(adapter, allowed, allowed_base, adapter_environment)
         run([sys.executable, "-B", ROOT / "scripts/verify-comparison-consumer.py", "--adapter", adapter,
              "--install-dir", install, "--version", version, "--check-cancellation",
              "--allowed-workspace", allowed, "--allowed-base", allowed_base,
              "--young-workspace", young, "--young-base", young_base], root, env)
+        # A missing installation stays unadmitted after the allowed fixture passes.
+        missing = "cargo-tool:installed-binding:v1:" + "a" * 64
+        selector = root / "fixture-tool"
+        selector.write_text("inert fixture output\n", encoding="utf-8")
+        selector.chmod(0o500)
+        admission_env = {k: v for k, v in env.items() if k != "RUSTC"}
+        absent = subprocess.run([binary, "--repo", allowed, "--data-dir", root / "data",
+                                 "--cache-dir", root / "cache", "tool", "admission-check", missing,
+                                 "--bin", "fixture-tool", "--executable", selector,
+                                 "--cached-admission", "--cache-reason", "Fixture checks an absent installation"],
+                                cwd=allowed, env=admission_env, capture_output=True)
+        binding_path = "cargo-tools/v1/records/installed-binding/" + "a" * 64 + ".json"
+        if absent.returncode != 1 or f"read local record {binding_path}".encode() not in absent.stdout:
+            raise SystemExit(f"expected an unadmitted installation refusal: {absent.stdout!r} {absent.stderr!r}")
         stages = run_fixture_adapter(adapter, allowed, allowed_base, adapter_environment, "passed", ioc=True)
         if stages.get("ioc") != "passed":
             raise SystemExit("explicit IOC must pass on the clean exact-source fixture")

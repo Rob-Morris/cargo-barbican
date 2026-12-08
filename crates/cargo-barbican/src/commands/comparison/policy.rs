@@ -8,8 +8,7 @@ use serde_json::json;
 use super::report::{Failure, Report, Status};
 use crate::cli::{Cli, CompareArgs};
 use crate::commands::{
-    audit, load_config, load_reviewed_targets, read_optional_text_no_symlink, self_management,
-    toolchain,
+    audit, load_config, read_optional_text_no_symlink, self_management, toolchain,
 };
 use crate::controlled_process::{Budget, Executable, err, protected_ancestors};
 use crate::crates_io_http::DEFAULT_CRATES_IO_BASE_URL;
@@ -90,42 +89,9 @@ pub(super) fn policy_digest(
     budget: &Budget,
 ) -> std::result::Result<Sha256Digest, PolicyError> {
     let mut facts = BTreeMap::new();
-    let mut paths: BTreeSet<String> = [
-        "barbican.toml",
-        "reviewed-targets.toml",
-        "rust-toolchain.toml",
-        "rust-toolchain",
-        "deny.toml",
-        ".cargo/audit.toml",
-        ".cargo/config",
-        ".cargo/config.toml",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect();
-    if use_repo_pin {
-        paths.insert(self_management::PIN_FILE.into());
-    }
-    if let Some(bytes) = read_optional(root, Path::new("reviewed-targets.toml"), budget)? {
-        let targets =
-            barbican::parse_reviewed_targets_toml(std::str::from_utf8(&bytes).map_err(err)?)
-                .map_err(err)?;
-        paths.extend(
-            targets
-                .rust_families()
-                .iter()
-                .map(|family| family.review_record().to_owned()),
-        );
-        paths.extend(
-            targets
-                .ioc_records()
-                .iter()
-                .map(|record| record.record.clone()),
-        );
-    }
-    for relative in paths {
+    let mut capture = |relative: &str| {
         budget.check()?;
-        let path = Path::new(&relative);
+        let path = Path::new(relative);
         let expected = read_optional(root, path, budget)?;
         if let Some(bytes) = &expected {
             budget.materialise(bytes.len() as u64)?;
@@ -141,9 +107,62 @@ pub(super) fn policy_digest(
             }
         }
         if read_optional(candidate, path, budget)? != expected {
-            return Err(PolicyError::Mismatch(relative));
+            return Err(PolicyError::Mismatch(relative.to_owned()));
         }
-        facts.insert(relative, expected.as_deref().map(sha256));
+        facts.insert(relative.to_owned(), expected.as_deref().map(sha256));
+        Ok(expected)
+    };
+    for path in [
+        "rust-toolchain.toml",
+        "rust-toolchain",
+        "deny.toml",
+        ".cargo/audit.toml",
+        ".cargo/config",
+        ".cargo/config.toml",
+    ] {
+        capture(path)?;
+    }
+    if use_repo_pin {
+        capture(self_management::PIN_FILE)?;
+    }
+    let configuration = capture("barbican.toml")?;
+    let declarations = capture("reviewed-targets.toml")?;
+    let required = |path: &str, bytes: Option<Vec<u8>>| {
+        bytes.ok_or_else(|| {
+            PolicyError::Unavailable(format!("missing protected policy record: {path}"))
+        })
+    };
+    if let Some(bytes) = configuration {
+        let config =
+            barbican::BarbicanConfig::from_toml_str(std::str::from_utf8(&bytes).map_err(err)?)
+                .map_err(err)?;
+        for path in config.tools.exception_records {
+            let bytes = required(&path, capture(&path)?)?;
+            crate::tool_intake::decode_exception(&bytes, |path| required(path, capture(path)?))?;
+        }
+    }
+    if let Some(bytes) = declarations {
+        let targets =
+            barbican::parse_reviewed_targets_toml(std::str::from_utf8(&bytes).map_err(err)?)
+                .map_err(err)?;
+        let records: BTreeSet<_> = targets
+            .rust_families()
+            .iter()
+            .map(|family| family.review_record())
+            .chain(targets.ioc_records().iter().map(|row| row.record.as_str()))
+            .collect();
+        for path in records {
+            capture(path)?;
+        }
+        for row in targets.rust_tools() {
+            let bytes = required(&row.record, capture(&row.record)?)?;
+            if sha256(&bytes) != row.record_sha256 {
+                return Err(PolicyError::Unavailable(format!(
+                    "tool admission bundle digest differs: {}",
+                    row.record
+                )));
+            }
+        }
     }
     Ok(sha256(&serde_json::to_vec(&facts).map_err(err)?))
 }
@@ -195,12 +214,12 @@ impl Authority {
             )?;
         report.policy = json!({"source":"external_policy_directory", "sha256":policy_digest});
         let config = load_config(&policy).map_err(|e| policy_error(err(e)))?;
-        if super::requires_installed_admission(&config) {
+        if config.toolchain.require_admission {
             return Err(Failure::new(
                 "policy",
                 Status::Unavailable,
                 "installed_admission_unqualified",
-                "comparison cannot establish the configured installed tool or toolchain admission",
+                "comparison cannot establish required compiler admission",
             ));
         }
         let deny = read_optional_text_no_symlink(&policy, Path::new("deny.toml"))
@@ -225,16 +244,6 @@ impl Authority {
                 Status::Unavailable,
                 "scanner_config_unqualified",
                 "the controlled cargo-audit route requires an absent repository .cargo/audit.toml",
-            ));
-        }
-        let targets = load_reviewed_targets(&policy, Path::new("reviewed-targets.toml"))
-            .map_err(|e| policy_error(err(e)))?;
-        if targets.as_ref().is_some_and(|t| !t.rust_tools().is_empty()) {
-            return Err(Failure::new(
-                "policy",
-                Status::Unavailable,
-                "installed_admission_unqualified",
-                "comparison cannot establish the repository's reviewed installed tool correspondence",
             ));
         }
         let (pin, source) = if let Some(path) = &cli.approved_barbican_pin {

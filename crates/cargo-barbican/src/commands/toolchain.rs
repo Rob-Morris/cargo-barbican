@@ -11,7 +11,7 @@ use barbican::{
 };
 
 use crate::cli::ToolchainCommand;
-use crate::command_runner::{CommandRunner, cargo_home_from_environment};
+use crate::command_runner::{CommandRunner, cargo_home_for_process};
 
 use super::loaders::{
     EffectiveCargoConfig, load_effective_cargo_configs, read_optional_text_path_no_symlink,
@@ -255,7 +255,8 @@ where
             "{name} controls Cargo's Rust toolchain executable selection; unset it before retrying"
         ));
     }
-    let Some(cargo_home) = cargo_home_from_environment(|name| runner.environment_variable(name))
+    let Some(cargo_home) =
+        cargo_home_for_process(current_dir, |name| runner.environment_variable(name))
     else {
         return Err(
             "unable to establish Cargo home: neither CARGO_HOME nor HOME is set; set one so user-level Cargo toolchain controls can be inspected"

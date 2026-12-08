@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     checker.chmod(0o700)
     digest = hashlib.sha256(checker.read_bytes()).hexdigest()
-    for mode in ("ioc_on", "ioc_off", "mutable_ref", "absent_base", "mismatch_head",
+    for mode in ("ioc_on", "ioc_off", "legacy", "missing_tool_scope", "wrong_tool_scope", "mutable_ref", "absent_base", "mismatch_head",
                  "wrong_policy", "tampered_binary", "native_failure", "rejected",
                  "wrong_evaluator", "wrong_pin", "bad_schema", "wrong_base", "wrong_checker", "skipped_ioc",
                  "unavailable_ioc", "malformed", "dirty", "signal"):
@@ -72,6 +72,8 @@ with tempfile.TemporaryDirectory() as tmp:
             "REQUIRE_IOC": str(ioc).lower(), "CHECKER_SHA256": digest, "CHECKER_VERSION": "1.2.3",
             "MODE": mode, "NATIVE_STATUS": "19" if mode == "native_failure" else "0",
         }
+        if mode == "legacy":
+            env["CHECKER_VERSION"] = "0.49.1"
         stages = dict.fromkeys("root baseline policy evaluator metadata age inventory audit assess pins custody".split(), "passed")
         stages.update(ioc="passed" if ioc else "skipped", verify="skipped")
         if mode in ("skipped_ioc", "unavailable_ioc"):
@@ -80,7 +82,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "schema_version": 2 if mode == "bad_schema" else 1,
             "operation": "gatehouse-compare", "outcome": "rejected" if mode == "rejected" else "passed",
             "baseline": {"commit": head if mode == "wrong_base" else base, "requested_commit": base},
-            "checker": {"sha256": "f" * 64 if mode == "wrong_checker" else digest, "version": "1.2.3"},
+            "checker": {"sha256": "f" * 64 if mode == "wrong_checker" else digest, "version": env["CHECKER_VERSION"]},
             "candidate": {"lock_sha256": digest, "manifests_sha256": digest},
             "policy": {"source": "external_policy_directory", "sha256": digest},
             "evaluator": dict(host="x86_64-unknown-linux-gnu", version="1.95.0" if mode == "wrong_evaluator" else "1.97.1", **dict.fromkeys(
@@ -88,6 +90,8 @@ with tempfile.TemporaryDirectory() as tmp:
             "coverage": {"ioc_requested": ioc, "execution_authorized": False, "build": "not_performed"},
             "stages": [{"id": key, "status": val} for key, val in stages.items()],
         }
+        if mode not in ("legacy", "missing_tool_scope"):
+            report["coverage"]["installed_tool_admission"] = "passed" if mode == "wrong_tool_scope" else "not_performed"
         (scratch / "reply").write_text("" if mode == "malformed" else json.dumps(report))
         replacements = {"absent_base": ("BASE_SHA", "0" * 40), "mismatch_head": ("CANDIDATE_SHA", base),
                         "wrong_policy": ("APPROVED_SHA", head), "tampered_binary": ("CHECKER_SHA256", "0" * 64),
@@ -105,7 +109,7 @@ with tempfile.TemporaryDirectory() as tmp:
                                 env=env, capture_output=True, timeout=15)
         if mode == "wrong_pin":
             git(policy, "checkout", "--quiet", approved)
-        passed = mode in ("ioc_on", "ioc_off")
+        passed = mode in ("ioc_on", "ioc_off", "legacy")
         assert (result.returncode == 0) == passed, (mode, result.returncode, result.stderr)
         assert (scratch / "summary").exists() == passed, mode
         assert (scratch / "argv").exists() == (mode not in replacements and mode != "wrong_pin"), mode

@@ -70,7 +70,7 @@ def run_adapter(args, install, version, workspace, base, interrupt_in=None):
         return subprocess.CompletedProcess(child.args, child.returncode, output)
 
 
-def require_report(result, baseline, outcome):
+def require_report(result, baseline, outcome, version):
     require((result.returncode == 0) == (outcome == "passed"),
             f"unexpected wrapper exit status for {outcome}: {result.returncode}")
     try:
@@ -95,6 +95,10 @@ def require_report(result, baseline, outcome):
     coverage = report.get("coverage")
     require(isinstance(coverage, dict) and coverage.get("execution_authorized") is False,
             "comparison must identify its execution boundary")
+    legacy = tuple(map(int, version.split("."))) <= (0, 49, 1)
+    require(coverage.get("installed_tool_admission") == "not_performed"
+            or (legacy and "installed_tool_admission" not in coverage),
+            "comparison cannot establish installed tool admission")
     return statuses
 
 
@@ -147,12 +151,12 @@ def main():
 
     absent_base = "0" * len(args.allowed_base)
     missing = run_adapter(args, args.install_dir, args.version, args.allowed_workspace, absent_base)
-    stages = require_report(missing, absent_base, "unavailable")
+    stages = require_report(missing, absent_base, "unavailable", args.version)
     require(stages.get("baseline") == "unavailable" and not os.path.lexists(allowed_marker),
             "an unavailable baseline must prevent build")
 
     young = run_adapter(args, args.install_dir, args.version, args.young_workspace, args.young_base)
-    stages = require_report(young, args.young_base, "rejected")
+    stages = require_report(young, args.young_base, "rejected", args.version)
     require(stages.get("age") == "rejected" and any(
         stages.get(stage) == "passed" for stage in ("inventory", "audit", "assess", "pins")
     ) and not os.path.lexists(young_marker),
@@ -165,11 +169,11 @@ def main():
         require(cancelled.returncode != 0 and not os.path.lexists(allowed_marker),
                 "a cancelled comparison must prevent build")
         if cancelled.stdout.strip():
-            stages = require_report(cancelled, args.allowed_base, "cancelled")
+            stages = require_report(cancelled, args.allowed_base, "cancelled", args.version)
             require(stages.get("verify") == "skipped", "cancelled comparison must skip verification")
 
     allowed = run_adapter(args, args.install_dir, args.version, args.allowed_workspace, args.allowed_base)
-    stages = require_report(allowed, args.allowed_base, "passed")
+    stages = require_report(allowed, args.allowed_base, "passed", args.version)
     require(all(stages.get(stage) == "passed" for stage in
                 ("root", "baseline", "policy", "evaluator", "metadata", "age", "inventory",
                  "audit", "assess", "pins", "custody")),

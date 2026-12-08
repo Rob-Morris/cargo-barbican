@@ -243,6 +243,8 @@ fn opted_in_gate_refuses_missing_admission_before_cargo_discovery() {
     .unwrap();
     for args in [
         &["verify"][..],
+        &["inventory"][..],
+        &["inventory", "--enforce"][..],
         &["gatehouse", "policy-check"][..],
         &["gatehouse", "pre-release"][..],
         &["toolchain", "check"][..],

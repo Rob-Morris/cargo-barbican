@@ -37,6 +37,15 @@ impl Delegate {
 }
 
 pub trait CommandRunner {
+    /// Real process runners return a runner bound to an independently selected installation.
+    /// In-memory runners can keep their own simulated toolchain and process boundary.
+    fn bind_inventory_tools(
+        &self,
+        _directory: &Path,
+        _admitted_bin: Option<&Path>,
+    ) -> Result<Option<RealCommandRunner>, String> {
+        Err("runner cannot establish installed inventory tools".into())
+    }
     fn git_resolve_commit(
         &self,
         current_dir: &Path,
@@ -51,17 +60,23 @@ pub trait CommandRunner {
     /// clean ENOENT (not installed); an `Err` is any other spawn failure and
     /// stays fail-closed. No default impl on purpose: a defaulted `Ok(true)`
     /// would silently fail open if an implementor forgot to override it.
-    fn delegate_available(&self, delegate: Delegate) -> Result<bool, RunnerError>;
+    fn delegate_available(
+        &self,
+        delegate: Delegate,
+        workspace: &Path,
+        cwd: &Path,
+    ) -> Result<bool, RunnerError>;
     fn rustup_active_toolchain(&self, current_dir: &Path) -> Result<String, RunnerError>;
     fn cargo_verbose_version(&self, current_dir: &Path) -> Result<String, RunnerError>;
     fn rustc_verbose_version(&self, current_dir: &Path) -> Result<String, RunnerError>;
     fn rustdoc_verbose_version(&self, current_dir: &Path) -> Result<String, RunnerError>;
     fn cargo_metadata(&self, current_dir: &Path) -> Result<String, RunnerError>;
     fn cargo_metadata_frozen(&self, current_dir: &Path) -> Result<String, RunnerError>;
-    fn cargo_metadata_frozen_for_observation(
+    fn cargo_metadata_frozen_for_inventory(
         &self,
         current_dir: &Path,
-    ) -> Result<String, RunnerError>;
+        targets: &[String],
+    ) -> Result<String, String>;
     fn cargo_locate_project_workspace(
         &self,
         current_dir: &Path,
@@ -174,9 +189,25 @@ impl std::error::Error for RunnerError {
     }
 }
 
-pub struct RealCommandRunner;
+#[derive(Default)]
+pub struct RealCommandRunner {
+    selected: Option<crate::inventory_launch::InstalledTools>,
+}
 
 impl CommandRunner for RealCommandRunner {
+    fn bind_inventory_tools(
+        &self,
+        directory: &Path,
+        admitted_bin: Option<&Path>,
+    ) -> Result<Option<Self>, String> {
+        Ok(Some(Self {
+            selected: Some(crate::inventory_launch::InstalledTools::select(
+                directory,
+                admitted_bin,
+            )?),
+        }))
+    }
+
     fn git_resolve_commit(
         &self,
         current_dir: &Path,
@@ -205,49 +236,82 @@ impl CommandRunner for RealCommandRunner {
         env::var_os(name)
     }
 
-    fn delegate_available(&self, delegate: Delegate) -> Result<bool, RunnerError> {
-        classify_probe_spawn(
-            ProcessCommand::new(delegate.binary())
-                .arg("--version")
-                .output(),
-        )
+    fn delegate_available(
+        &self,
+        delegate: Delegate,
+        workspace: &Path,
+        cwd: &Path,
+    ) -> Result<bool, RunnerError> {
+        let command = if self.selected.is_some() {
+            self.delegate_command(delegate, workspace, cwd)
+        } else {
+            Ok(ProcessCommand::new(delegate.binary()))
+        };
+        classify_probe_spawn(command.and_then(|mut command| command.arg("--version").output()))
     }
 
     fn rustup_active_toolchain(&self, current_dir: &Path) -> Result<String, RunnerError> {
+        if let Some(tools) = &self.selected {
+            return Ok(tools.slot.clone());
+        }
         run_command(current_dir, "rustup", ["show", "active-toolchain"])
     }
 
     fn cargo_verbose_version(&self, current_dir: &Path) -> Result<String, RunnerError> {
-        run_cargo_command(current_dir, ["--version", "--verbose"])
+        self.run_cargo_command(current_dir, ["--version", "--verbose"])
     }
 
     fn rustc_verbose_version(&self, current_dir: &Path) -> Result<String, RunnerError> {
-        run_command(current_dir, "rustc", ["--version", "--verbose"])
+        if self.selected.is_none() {
+            return run_command(current_dir, "rustc", ["--version", "--verbose"]);
+        }
+        let mut command = self.prepared_cargo_tool_command(current_dir, "rustc");
+        command.args(["--version", "--verbose"]);
+        stdout_from_output(run_prepared_command(command)?)
     }
 
     fn rustdoc_verbose_version(&self, current_dir: &Path) -> Result<String, RunnerError> {
-        run_command(current_dir, "rustdoc", ["--version", "--verbose"])
+        if self.selected.is_none() {
+            return run_command(current_dir, "rustdoc", ["--version", "--verbose"]);
+        }
+        let mut command = self.prepared_cargo_tool_command(current_dir, "rustdoc");
+        command.args(["--version", "--verbose"]);
+        stdout_from_output(run_prepared_command(command)?)
     }
 
     fn cargo_metadata(&self, current_dir: &Path) -> Result<String, RunnerError> {
-        run_cargo_command(current_dir, ["metadata", "--format-version", "1"])
+        self.run_cargo_command(current_dir, ["metadata", "--format-version", "1"])
     }
 
     fn cargo_metadata_frozen(&self, current_dir: &Path) -> Result<String, RunnerError> {
-        stdout_from_output(run_prepared_command(frozen_metadata_command(current_dir))?)
+        stdout_from_output(run_prepared_command(
+            self.frozen_metadata_command(current_dir),
+        )?)
     }
 
-    fn cargo_metadata_frozen_for_observation(
+    fn cargo_metadata_frozen_for_inventory(
         &self,
         current_dir: &Path,
-    ) -> Result<String, RunnerError> {
-        let mut command = frozen_metadata_command(current_dir);
+        targets: &[String],
+    ) -> Result<String, String> {
+        let tools = self
+            .selected
+            .as_ref()
+            .ok_or_else(|| "inventory requires a bound installed toolchain".to_owned())?;
+        tools.check_targets(targets)?;
+        let mut command = self.frozen_metadata_command(current_dir);
         // Cargo treats an explicitly empty value as the highest-priority flag
         // source. The unfiltered graph does not depend on compiler flags.
         command
             .env("CARGO_ENCODED_RUSTFLAGS", "")
+            .env("CARGO_CACHE_RUSTC_INFO", "0")
             .args(["--config", "unstable.json-target-spec=false"]);
-        stdout_from_output(run_prepared_command(command)?)
+        run_prepared_command(command)
+            .and_then(stdout_from_output)
+            .map_err(|_| {
+                "frozen Cargo metadata failed; inspect the cached dependency inputs and retry"
+                    .to_owned()
+            })
     }
 
     fn cargo_locate_project_workspace(
@@ -255,7 +319,10 @@ impl CommandRunner for RealCommandRunner {
         current_dir: &Path,
         manifest_path: &Path,
     ) -> Result<String, RunnerError> {
-        let mut command = prepared_cargo_command(current_dir);
+        let mut command = self.prepared_cargo_command(current_dir);
+        if let Some(tools) = &self.selected {
+            tools.bind_probe_compiler(&mut command);
+        }
         command.args([
             "locate-project",
             "--workspace",
@@ -273,7 +340,7 @@ impl CommandRunner for RealCommandRunner {
         package_id: &str,
         version: &str,
     ) -> Result<(), RunnerError> {
-        run_cargo_command_status(
+        self.run_cargo_command_status(
             current_dir,
             [
                 "update",
@@ -320,15 +387,16 @@ impl CommandRunner for RealCommandRunner {
     }
 
     fn cargo_generate_lockfile(&self, current_dir: &Path) -> Result<(), RunnerError> {
-        run_cargo_command_status(current_dir, ["generate-lockfile"])
+        self.run_cargo_command_status(current_dir, ["generate-lockfile"])
     }
 
     fn cargo_tree(&self, current_dir: &Path) -> Result<String, RunnerError> {
-        run_cargo_command(current_dir, ["tree", "--edges", "normal"])
+        self.run_cargo_command(current_dir, ["tree", "--edges", "normal"])
     }
 
     fn cargo_audit(&self, current_dir: &Path) -> Result<String, RunnerError> {
-        let mut command = prepared_cargo_tool_command(current_dir, Delegate::CargoAudit.binary());
+        let mut command =
+            self.prepared_cargo_tool_command(current_dir, Delegate::CargoAudit.binary());
         command.arg("audit");
         stdout_from_output(run_prepared_command(command)?)
     }
@@ -338,12 +406,21 @@ impl CommandRunner for RealCommandRunner {
         controlled_cwd: &Path,
         lockfile_path: &Path,
     ) -> Result<CommandOutput, RunnerError> {
-        let mut command =
-            prepared_cargo_tool_command(controlled_cwd, Delegate::CargoAudit.binary());
-        command.args(["audit", "--json", "-f"]);
-        command.arg(lockfile_path);
-        command.arg("-d");
-        command.arg(advisory_database_path());
+        let workspace = lockfile_path.parent().unwrap_or(controlled_cwd);
+        let mut command = self
+            .delegate_command(Delegate::CargoAudit, workspace, controlled_cwd)
+            .map_err(RunnerError::Spawn)?;
+        command
+            .args(["audit", "--json", "-f"])
+            .arg(lockfile_path)
+            .arg("-d");
+        let database = self
+            .selected
+            .as_ref()
+            .and_then(|_| cargo_home_for_process(workspace, |n| env::var_os(n)))
+            .map(|home| home.join("advisory-db"))
+            .unwrap_or_else(advisory_database_path);
+        command.arg(database);
 
         output_from_prepared_command(command)
     }
@@ -354,7 +431,9 @@ impl CommandRunner for RealCommandRunner {
         config_path: &Path,
         checks: &[barbican::CargoDenyCheck],
     ) -> Result<CommandOutput, RunnerError> {
-        let mut command = prepared_cargo_tool_command(current_dir, Delegate::CargoDeny.binary());
+        let mut command = self
+            .delegate_command(Delegate::CargoDeny, current_dir, current_dir)
+            .map_err(RunnerError::Spawn)?;
         command.args(["--locked", "-f", "json", "check", "-c"]);
         command.arg(config_path);
         for check in checks {
@@ -365,22 +444,22 @@ impl CommandRunner for RealCommandRunner {
     }
 
     fn cargo_build_locked(&self, current_dir: &Path) -> Result<(), RunnerError> {
-        let mut command = prepared_cargo_command(current_dir);
+        let mut command = self.prepared_cargo_command(current_dir);
         command.args(["build", "--locked"]);
 
         streamed_command_status(command)
     }
 
     fn cargo_test_locked(&self, current_dir: &Path) -> Result<(), RunnerError> {
-        run_cargo_test_locked(current_dir)
+        self.run_cargo_test_locked(current_dir)
     }
 
     fn cargo_nextest_version(&self, current_dir: &Path) -> Result<String, RunnerError> {
-        run_cargo_command(current_dir, ["nextest", "--version"])
+        self.run_cargo_command(current_dir, ["nextest", "--version"])
     }
 
     fn cargo_nextest_run_locked(&self, current_dir: &Path) -> Result<(), RunnerError> {
-        let mut command = prepared_cargo_command(current_dir);
+        let mut command = self.prepared_cargo_command(current_dir);
         command.args([
             "nextest",
             "run",
@@ -402,7 +481,7 @@ impl CommandRunner for RealCommandRunner {
         current_dir: &Path,
         packages: &[String],
     ) -> Result<(), RunnerError> {
-        let mut command = prepared_cargo_command(current_dir);
+        let mut command = self.prepared_cargo_command(current_dir);
         command.args(["test", "--doc", "--locked"]);
         for package in packages {
             command.args(["--package", package]);
@@ -420,43 +499,6 @@ fn run_command<const N: usize>(
     command.current_dir(current_dir).args(args);
 
     stdout_from_output(run_prepared_command(command)?)
-}
-
-fn run_cargo_command<const N: usize>(
-    current_dir: &Path,
-    args: [&str; N],
-) -> Result<String, RunnerError> {
-    let mut command = prepared_cargo_command(current_dir);
-    command.args(args);
-
-    stdout_from_output(run_prepared_command(command)?)
-}
-
-fn run_cargo_command_status<const N: usize>(
-    current_dir: &Path,
-    args: [&str; N],
-) -> Result<(), RunnerError> {
-    let mut command = prepared_cargo_command(current_dir);
-    command.args(args);
-
-    stdout_from_output(run_prepared_command(command)?).map(|_| ())
-}
-
-fn frozen_metadata_command(current_dir: &Path) -> ProcessCommand {
-    let mut command = prepared_cargo_command(current_dir);
-    command.args(["metadata", "--format-version", "1", "--frozen"]);
-    command
-}
-
-fn run_cargo_test_locked(current_dir: &Path) -> Result<(), RunnerError> {
-    let mut command = prepared_cargo_command(current_dir);
-    command.args(["test", "--locked"]);
-
-    if should_force_serial_nested_tests() {
-        command.env("RUST_TEST_THREADS", "1");
-    }
-
-    streamed_command_status(command)
 }
 
 /// The build/test delegates stream to the caller's terminal instead of being
@@ -529,21 +571,109 @@ fn forward_delegate_stderr(mut source: impl Read, mut destination: impl Write) -
     Ok(())
 }
 
-fn prepared_cargo_command(current_dir: &Path) -> ProcessCommand {
-    prepared_cargo_tool_command(current_dir, "cargo")
-}
-
-fn prepared_cargo_tool_command(current_dir: &Path, program: &str) -> ProcessCommand {
-    let mut command = ProcessCommand::new(program);
-    command.current_dir(current_dir);
-
-    for (name, _) in env::vars_os() {
-        if should_strip_from_nested_cargo_env(&name) {
-            command.env_remove(name);
+impl RealCommandRunner {
+    fn delegate_command(
+        &self,
+        delegate: Delegate,
+        workspace: &Path,
+        cwd: &Path,
+    ) -> io::Result<ProcessCommand> {
+        use std::os::unix::fs::PermissionsExt;
+        if self.selected.is_none() {
+            return Ok(self.prepared_cargo_tool_command(cwd, delegate.binary()));
         }
+        let original =
+            env::var_os("PATH").ok_or_else(|| io::Error::other("scanner PATH unavailable"))?;
+        let mut unavailable = io::ErrorKind::NotFound;
+        for directory in env::split_paths(&original) {
+            let candidate = cwd.join(directory).join(delegate.binary());
+            match std::fs::metadata(&candidate) {
+                Ok(meta) if meta.is_file() && meta.permissions().mode() & 0o111 != 0 => {
+                    let mut command = self.prepared_cargo_tool_command(cwd, &candidate);
+                    if let Some(tools) = &self.selected {
+                        tools.bind_probe_compiler(&mut command);
+                    }
+                    let home =
+                        cargo_home_for_process(workspace, |n| env::var_os(n)).ok_or_else(|| {
+                            io::Error::other("set CARGO_HOME before scanner dispatch")
+                        })?;
+                    command.env("CARGO_HOME", home);
+                    return Ok(command);
+                }
+                Ok(_) => unavailable = io::ErrorKind::PermissionDenied,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::from(unavailable))
     }
 
-    command
+    fn run_cargo_command<const N: usize>(
+        &self,
+        current_dir: &Path,
+        args: [&str; N],
+    ) -> Result<String, RunnerError> {
+        let mut command = self.prepared_cargo_command(current_dir);
+        command.args(args);
+
+        stdout_from_output(run_prepared_command(command)?)
+    }
+
+    fn run_cargo_command_status<const N: usize>(
+        &self,
+        current_dir: &Path,
+        args: [&str; N],
+    ) -> Result<(), RunnerError> {
+        let mut command = self.prepared_cargo_command(current_dir);
+        command.args(args);
+
+        stdout_from_output(run_prepared_command(command)?).map(|_| ())
+    }
+
+    fn frozen_metadata_command(&self, current_dir: &Path) -> ProcessCommand {
+        let mut command = self.prepared_cargo_command(current_dir);
+        if let Some(tools) = &self.selected {
+            tools.bind_probe_compiler(&mut command);
+        }
+        command.args(["metadata", "--format-version", "1", "--frozen"]);
+        command
+    }
+
+    fn run_cargo_test_locked(&self, current_dir: &Path) -> Result<(), RunnerError> {
+        let mut command = self.prepared_cargo_command(current_dir);
+        command.args(["test", "--locked"]);
+
+        if should_force_serial_nested_tests() {
+            command.env("RUST_TEST_THREADS", "1");
+        }
+
+        streamed_command_status(command)
+    }
+
+    fn prepared_cargo_command(&self, current_dir: &Path) -> ProcessCommand {
+        self.prepared_cargo_tool_command(current_dir, "cargo")
+    }
+
+    fn prepared_cargo_tool_command(
+        &self,
+        current_dir: &Path,
+        program: impl AsRef<Path>,
+    ) -> ProcessCommand {
+        let program = program.as_ref();
+        let mut command = match &self.selected {
+            Some(tools) => tools.command(program, current_dir),
+            None => ProcessCommand::new(program),
+        };
+        command.current_dir(current_dir);
+
+        for (name, _) in env::vars_os() {
+            if should_strip_from_nested_cargo_env(&name) {
+                command.env_remove(name);
+            }
+        }
+
+        command
+    }
 }
 
 fn should_strip_from_nested_cargo_env(name: &OsStr) -> bool {
@@ -646,6 +776,19 @@ pub(crate) fn cargo_home_from_environment(
         .or_else(|| lookup("HOME").map(|home| PathBuf::from(home).join(".cargo")))
 }
 
+pub(crate) fn cargo_home_for_process(
+    cwd: &Path,
+    mut lookup: impl FnMut(&str) -> Option<OsString>,
+) -> Option<PathBuf> {
+    if let Some(home) = lookup("CARGO_HOME").filter(|value| !value.is_empty()) {
+        return Some(cwd.join(home));
+    }
+    lookup("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join(".cargo"))
+}
+
 fn advisory_database_path() -> PathBuf {
     cargo_home_from_environment(|name| env::var_os(name))
         .unwrap_or_else(|| PathBuf::from(".cargo"))
@@ -675,6 +818,25 @@ mod tests {
         should_force_serial_nested_tests_with_env, should_strip_from_nested_cargo_env,
         streamed_command_status,
     };
+
+    #[test]
+    fn cargo_process_home_follows_the_actual_child_directory() {
+        use std::path::Path;
+        for (value, expected) in [
+            (None, "/operator/.cargo"),
+            (Some(""), "/operator/.cargo"),
+            (Some("relative"), "/workspace/member/relative"),
+            (Some("/cache"), "/cache"),
+        ] {
+            let home =
+                super::cargo_home_for_process(Path::new("/workspace/member"), |name| match name {
+                    "CARGO_HOME" => value.map(Into::into),
+                    "HOME" => Some("/operator".into()),
+                    _ => None,
+                });
+            assert_eq!(home.as_deref(), Some(Path::new(expected)));
+        }
+    }
 
     #[test]
     fn cargo_home_prefers_cargo_home_then_falls_back_to_home() {

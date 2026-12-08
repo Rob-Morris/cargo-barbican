@@ -160,7 +160,9 @@ jobs:
         with:
           version: ${{ needs.preflight.outputs.version }}
       - run: sh scripts/check_vendored_source.sh
-      - run: rustup toolchain install
+      - run: |
+          rustup toolchain install 1.95.0 --component rustfmt --component clippy
+          rustup default 1.95.0
       - name: Prove the published release transition and next-runner selection
         env:
           GH_TOKEN: ${{ github.token }}

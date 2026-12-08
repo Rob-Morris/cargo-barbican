@@ -116,7 +116,7 @@ impl Report {
             checker: json!({"version":env!("CARGO_PKG_VERSION"), "sha256":null, "configured_version":null,"pin_source":null}),
             evaluator: Value::Null,
             coverage: json!({"metadata":null, "scanner":null, "ioc_requested": args.ioc,
-                "registry":"crates.io", "build": "not_performed", "execution_authorized":false, "assessment":"new_or_changed_locked_identity",
+                "registry":"crates.io", "build": "not_performed", "installed_tool_admission":"not_performed", "execution_authorized":false, "assessment":"new_or_changed_locked_identity",
                 "advisory_database":{"source":"operator_provisioned_cache","freshness":"not_established"},
                 "cargo_cache_source_bytes":"operator_provisioned_not_independently_verified",
                 "previously_locked_feature_activation":"not_assessed","mutable_workspace_source":"not_assessed"}),

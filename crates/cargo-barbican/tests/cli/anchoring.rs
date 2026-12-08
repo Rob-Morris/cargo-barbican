@@ -284,7 +284,7 @@ fn cargo_locates_excluded_child_as_its_own_workspace() {
     let temp_dir = fresh_temp_dir();
     let child_dir = excluded_child_workspace(&temp_dir);
 
-    let located = RealCommandRunner
+    let located = RealCommandRunner::default()
         .cargo_locate_project_workspace(&child_dir, &child_dir.join("Cargo.toml"))
         .expect("Cargo should locate the excluded child's workspace");
 

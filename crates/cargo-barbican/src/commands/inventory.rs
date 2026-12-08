@@ -25,10 +25,16 @@ use super::{
     read_optional_text_no_symlink,
 };
 
+pub(super) enum InventoryGraphSource<'a, R: ?Sized> {
+    Workspace(&'a R),
+    Captured(barbican::InventoryGraphFacts),
+    Unavailable(String),
+}
+
 pub(super) fn run_inventory<R: CommandRunner + ?Sized>(
     current_dir: &Path,
     manifests: super::loaders::ManifestSource<'_>,
-    runner: &R,
+    graph_source: InventoryGraphSource<'_, R>,
     now: OffsetDateTime,
     enforce: bool,
     stdout: &mut dyn Write,
@@ -65,6 +71,15 @@ pub(super) fn run_inventory<R: CommandRunner + ?Sized>(
                 declarations: [&manifest_requirements, &workspace_requirements],
                 reviewed_targets_present: reviewed_targets.is_some(),
             };
+            let runner = match graph_source {
+                InventoryGraphSource::Workspace(runner) => runner,
+                InventoryGraphSource::Unavailable(reason) => return Err(observation_error(reason)),
+                InventoryGraphSource::Captured(_) => {
+                    return Err(observation_error(
+                        "captured strict graph disagrees with the selected lock",
+                    ));
+                }
+            };
             return run_inventory_observation(
                 current_dir,
                 runner,
@@ -89,7 +104,25 @@ pub(super) fn run_inventory<R: CommandRunner + ?Sized>(
             Ok::<_, CommandError>(check_reviewed_rust_targets(targets, &effective, &lockfile))
         })
         .transpose()?;
-    let graph_collection = collect_graph_facts(current_dir, runner, &lockfile);
+    let graph_collection = match graph_source {
+        InventoryGraphSource::Unavailable(reason) => {
+            GraphCollection::NotCollected(barbican::InventoryGraphFacts::unavailable(reason))
+        }
+        InventoryGraphSource::Captured(facts) => GraphCollection::Collected(facts),
+        InventoryGraphSource::Workspace(runner) => {
+            let facts =
+                collect_metadata(current_dir, runner, &lockfile_text).and_then(|metadata| {
+                    build_inventory_graph_facts(&metadata, &lockfile)
+                        .map_err(|error| error.to_string())
+                });
+            match facts {
+                Ok(facts) => GraphCollection::Collected(facts),
+                Err(reason) => GraphCollection::NotCollected(
+                    barbican::InventoryGraphFacts::unavailable(reason),
+                ),
+            }
+        }
+    };
 
     let inventory = build_inventory(
         &lockfile,
@@ -148,41 +181,8 @@ fn run_inventory_observation<R: CommandRunner + ?Sized>(
     enforce: bool,
     stdout: &mut dyn Write,
 ) -> Result<ExitCode, CommandError> {
-    let configs = super::toolchain::establish_toolchain_config_snapshot(current_dir, runner)
-        .map_err(observation_error)?;
-    for config in &configs {
-        let control = barbican::cargo_config::cargo_config_metadata_probe_control_key(&config.text)
-            .map_err(|_| {
-                observation_error("unable to inspect Cargo metadata probe configuration")
-            })?;
-        if let Some(key) = control {
-            return Err(observation_error(format!(
-                "{} sets Cargo's [{key}] probe configuration; remove it before collecting observations",
-                config.display_path
-            )));
-        }
-    }
-    let metadata_json = runner
-        .cargo_metadata_frozen_for_observation(current_dir)
-        .map_err(|_| {
-            observation_error(
-                "frozen Cargo metadata failed; inspect the cached dependency inputs and retry",
-            )
-        })?;
-    let metadata = parse_cargo_metadata(&metadata_json)
-        .map_err(|_| observation_error("invalid frozen Cargo metadata JSON"))?;
-    if metadata.workspace_root() != Some(current_dir) {
-        return Err(observation_error(
-            "frozen Cargo metadata reported a different workspace root",
-        ));
-    }
-    let selected_lock =
-        load_lockfile_text_from_path(&current_dir.join("Cargo.lock"), "Cargo.lock")?;
-    if selected_lock != inputs.lockfile_text {
-        return Err(observation_error(
-            "the selected Cargo.lock changed during collection",
-        ));
-    }
+    let metadata =
+        collect_metadata(current_dir, runner, inputs.lockfile_text).map_err(observation_error)?;
     let surfaces =
         observe_inventory_surfaces(&metadata, inputs.lockfile).map_err(observation_error)?;
 
@@ -360,30 +360,39 @@ impl GraphCollection {
     }
 }
 
-fn collect_graph_facts<R: CommandRunner + ?Sized>(
+fn collect_metadata<R: CommandRunner + ?Sized>(
     current_dir: &Path,
     runner: &R,
-    lockfile: &barbican::Lockfile,
-) -> GraphCollection {
-    match try_collect_graph_facts(current_dir, runner, lockfile) {
-        Ok(facts) => GraphCollection::Collected(facts),
-        Err(reason) => {
-            GraphCollection::NotCollected(barbican::InventoryGraphFacts::unavailable(reason))
+    lockfile_text: &str,
+) -> Result<barbican::CargoMetadata, String> {
+    let configs = super::toolchain::establish_toolchain_config_snapshot(current_dir, runner)?;
+    let mut targets = Vec::new();
+    for config in &configs {
+        let control = barbican::cargo_config::cargo_config_metadata_probe_control_key(&config.text)
+            .map_err(|_| "unable to inspect Cargo metadata probe configuration".to_owned())?;
+        if let Some(key) = control {
+            return Err(format!(
+                "{} sets Cargo's [{key}] probe configuration; remove it before collecting inventory",
+                config.display_path
+            ));
         }
+        targets.extend(
+            barbican::cargo_config::inventory_build_targets(&config.text)
+                .map_err(|_| "invalid inventory build.target configuration".to_owned())?,
+        );
     }
-}
-
-fn try_collect_graph_facts<R: CommandRunner + ?Sized>(
-    current_dir: &Path,
-    runner: &R,
-    lockfile: &barbican::Lockfile,
-) -> Result<barbican::InventoryGraphFacts, String> {
-    let metadata_json = runner
-        .cargo_metadata_frozen(current_dir)
+    let json = runner.cargo_metadata_frozen_for_inventory(current_dir, &targets)?;
+    let metadata =
+        parse_cargo_metadata(&json).map_err(|_| "invalid frozen Cargo metadata JSON".to_owned())?;
+    if metadata.workspace_root() != Some(current_dir) {
+        return Err("frozen Cargo metadata reported a different workspace root".to_owned());
+    }
+    let selected_lock = load_lockfile_text_from_path(&current_dir.join("Cargo.lock"), "Cargo.lock")
         .map_err(|error| error.to_string())?;
-    let metadata = parse_cargo_metadata(&metadata_json).map_err(|error| error.to_string())?;
-
-    build_inventory_graph_facts(&metadata, lockfile).map_err(|error| error.to_string())
+    if selected_lock != lockfile_text {
+        return Err("the selected Cargo.lock changed during collection".to_owned());
+    }
+    Ok(metadata)
 }
 
 enum SurfaceReport<'a> {

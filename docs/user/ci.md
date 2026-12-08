@@ -47,7 +47,7 @@ steps:
   - id: barbican
     uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
     with:
-      version: 0.49.1
+      version: 0.50.0
 ```
 
 Use the exact `steps.barbican.outputs.executable` for checker commands. Pin and
@@ -56,7 +56,7 @@ remains an explicit alternative. Use the already trusted stable Rust 1.95.0
 compiler:
 
 ```sh
-cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.49.1
+cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.50.0
 cargo install --locked cargo-deny@0.19.6 cargo-audit@0.22.1
 ```
 
@@ -137,12 +137,18 @@ The generator writes `.github/workflows/barbican-comparison.yml`. Review it
 before activating it. An existing file at that path blocks generation and the
 command prints the proposed workflow for manual reconciliation. Existing
 ordinary and compiler-admission workflows stay under the consumer's control.
-Compiler or installed-tool admission requires its own qualified path.
+The generator refuses required compiler admission. Installed-tool policy can
+accompany dependency comparison. After comparison passes, consumers must run
+an independent `tool admission-check` before invoking each governed tool.
 
 The configuration has the following shape. Replace every example identity
 with independently reviewed values. The digest covers the actual native
 checker executable for the selected host. This profile requires v0.48.0
-or a later release that supports `gatehouse compare`. Independently verify
+or a later release that supports `gatehouse compare` for repositories without
+installed-tool governance. Versions through v0.49.1 refuse tool governance in
+both the generator and checker. For a governed repository, select a newer
+generator and a verified checker that reports `coverage.installed_tool_admission`.
+Independently verify
 the chosen version and approve its exact digest before enabling the profile.
 
 ```json
@@ -378,7 +384,7 @@ after a test-gate failure; consumers still need their own deployment review.
 ## Worked example
 
 ```yaml
-# Synced from cargo-barbican v0.49.1
+# Synced from cargo-barbican v0.50.0
 #
 # cargo-barbican CI enforcement gate.
 #
@@ -428,11 +434,13 @@ jobs:
         name: Set up the exact verified Barbican release
         uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
         with:
-          version: 0.49.1
+          version: 0.50.0
       - id: toolchain
-        name: Install the pinned Rust toolchain
-        # Reads rust-toolchain.toml; pin your toolchain there for reproducible gates.
-        run: rustup toolchain install
+        name: Install the independently reviewed Rust toolchain
+        # Select this release in trusted runner setup and keep the repository pin in agreement.
+        run: |
+          rustup toolchain install 1.95.0 --component rustfmt --component clippy
+          rustup default 1.95.0
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
       - id: scanners
         name: Install the reviewed scanner delegates
@@ -594,8 +602,10 @@ jobs:
       - id: barbican
         uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
         with:
-          version: 0.49.1
-      - run: rustup toolchain install
+          version: 0.50.0
+      - run: |
+          rustup toolchain install 1.95.0 --component rustfmt --component clippy
+          rustup default 1.95.0
       - run: cargo install --locked cargo-deny@0.19.6 cargo-audit@0.22.1
       - run: cargo fetch --locked
       - env:
@@ -634,7 +644,12 @@ Notes on this layout:
   failure: something in the current dependency graph now has an unreviewed or
   expired advisory finding, and it blocks the same way a pull request would.
 
+For existing ordinary workflows, choose the reviewed exact Rust release in maintainer-controlled setup, install it on the trusted runner and set its Rustup default or a workspace directory override. Keep the repository pin in agreement. A copied pin from candidate source does not establish operator selection. Regenerate or update installed workflow copies explicitly when adopting this change. A generated ordinary workflow assumes a trusted checkout. Protected admission and comparison retain their own entry points.
+
 ## Pre-commit hook
+
+The stock hook keeps its `cargo barbican inventory --enforce` command. For an installed pin that differs from the operator default, record the workspace directory override described in [ordinary inventory selection](toolchains.md#ordinary-inventory-selection). Verify the hook's working directory, Rustup settings and selected Cargo in the shell or GUI that launches Git. For a governed repository, use its trusted direct-entry admission setup. Existing hook copies stay under maintainer control.
+
 
 The optional helper runs only `cargo barbican pin check`, then
 `cargo barbican inventory --enforce`. It provides fast advisory feedback; no
@@ -682,7 +697,7 @@ copy only to an absent destination:
 
 ```sh
 barbican_source=$(mktemp -d) &&
-git clone --depth 1 --branch v0.49.1 \
+git clone --depth 1 --branch v0.50.0 \
   https://github.com/Rob-Morris/cargo-barbican "$barbican_source/upstream" &&
 cat "$barbican_source/upstream/templates/hooks/pre-commit"
 ```

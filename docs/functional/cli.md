@@ -1626,13 +1626,15 @@ stops further work.
 | `policy` | Null or `source` and `sha256` for the checked policy input set. |
 | `checker` | Running `version` and optional `sha256`, `configured_version` and `pin_source`. |
 | `evaluator` | Null or `host`, `version`, `cargo_sha256`, `rustc_sha256`, `rustdoc_sha256`, `cargo_deny_version`, `cargo_deny_sha256`, `cargo_audit_version` and `cargo_audit_sha256`. Audit identity fields are null when absent. |
-| `coverage` | Nullable `metadata` and `scanner` scope, boolean `ioc_requested`, `registry`, `build`, boolean `execution_authorized`, `assessment`, `advisory_database`, `cargo_cache_source_bytes`, `previously_locked_feature_activation` and `mutable_workspace_source`. |
+| `coverage` | Nullable `metadata` and `scanner` scope, boolean `ioc_requested`, `registry`, `build`, boolean `execution_authorized`, `installed_tool_admission`, `assessment`, `advisory_database`, `cargo_cache_source_bytes`, `previously_locked_feature_activation` and `mutable_workspace_source`. |
 
 Observed `metadata` records `locked` and `frozen` booleans, `features` and
 `target_filter`. `scanner` carries the evaluated cargo-deny scope with
 `all-features`, `no-default-features`, `features` and `targets`.
 `advisory_database` describes its `source` and `freshness`. The SHA-256 fields
-use lowercase hexadecimal. `execution_authorized` is false. Treat a missing
+use lowercase hexadecimal. `execution_authorized` is false and
+`installed_tool_admission` is always `not_performed`, including on failure.
+Checkers through v0.49.1 omit the latter field. Treat a missing
 or malformed document, unsupported schema, nonzero process status, or
 non-passing outcome as failed evidence.
 

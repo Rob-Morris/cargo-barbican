@@ -314,6 +314,7 @@ pub(crate) struct FakeCommandRunner {
     /// `with_frozen_metadata`/`with_frozen_metadata_error`.
     pub(crate) cargo_metadata_frozen_result: Result<String, String>,
     pub(crate) cargo_metadata_frozen_calls: RefCell<u64>,
+    pub(crate) inventory_launch_refusal: Option<String>,
     pub(crate) cargo_locate_project_calls: RefCell<Vec<(PathBuf, PathBuf)>>,
 }
 
@@ -384,6 +385,7 @@ impl Default for FakeCommandRunner {
             test_calls: RefCell::new(0),
             cargo_metadata_frozen_result: Ok(default_metadata_json().to_owned()),
             cargo_metadata_frozen_calls: RefCell::new(0),
+            inventory_launch_refusal: None,
             cargo_locate_project_calls: RefCell::new(Vec::new()),
         }
     }
@@ -643,6 +645,17 @@ impl FakeCommandRunner {
 }
 
 impl CommandRunner for FakeCommandRunner {
+    fn bind_inventory_tools(
+        &self,
+        _: &Path,
+        _: Option<&Path>,
+    ) -> Result<Option<RealCommandRunner>, String> {
+        match &self.inventory_launch_refusal {
+            Some(reason) => Err(reason.clone()),
+            None => Ok(None),
+        }
+    }
+
     fn git_resolve_commit(
         &self,
         current_dir: &Path,
@@ -684,6 +697,8 @@ impl CommandRunner for FakeCommandRunner {
     fn delegate_available(
         &self,
         delegate: cargo_barbican::Delegate,
+        _: &Path,
+        _: &Path,
     ) -> Result<bool, cargo_barbican::RunnerError> {
         self.delegate_probes.borrow_mut().push(delegate);
         match self.delegate_availability.get(&delegate) {
@@ -752,11 +767,24 @@ impl CommandRunner for FakeCommandRunner {
             .map_err(runner_exit)
     }
 
-    fn cargo_metadata_frozen_for_observation(
+    fn cargo_metadata_frozen_for_inventory(
         &self,
         current_dir: &Path,
-    ) -> Result<String, cargo_barbican::RunnerError> {
-        self.cargo_metadata_frozen(current_dir)
+        _: &[String],
+    ) -> Result<String, String> {
+        let text = self.cargo_metadata_frozen(current_dir).map_err(|_| {
+            "frozen Cargo metadata failed; inspect the cached dependency inputs and retry"
+                .to_owned()
+        })?;
+        let Ok(mut output) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return Ok(text);
+        };
+        if let Some(object) = output.as_object_mut() {
+            object
+                .entry("workspace_root")
+                .or_insert_with(|| serde_json::json!(current_dir));
+        }
+        Ok(output.to_string())
     }
 
     fn cargo_locate_project_workspace(

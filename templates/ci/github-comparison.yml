@@ -1,4 +1,4 @@
-# Synced from cargo-barbican v0.49.1
+# Synced from cargo-barbican v0.50.0
 # Dispatch from an independently approved, immutable protected tag.
 # Each run records evidence on that controller ref. The consumer owns build approval.
 name: Barbican protected comparison
@@ -163,6 +163,8 @@ jobs:
           stages = report["stages"]
           expected = dict.fromkeys("root baseline policy evaluator metadata age inventory audit assess pins custody".split(), "passed")
           expected.update(ioc="passed" if ioc else "skipped", verify="skipped")
+          coverage = report["coverage"]
+          legacy_checker = tuple(map(int, env["CHECKER_VERSION"].split("."))) <= (0, 49, 1)
           valid = (
               type(report["schema_version"]) is int and report["schema_version"] == 1
               and report["operation"] == "gatehouse-compare" and report["outcome"] == "passed"
@@ -178,7 +180,9 @@ jobs:
               ))
               and report["policy"]["source"] == "external_policy_directory"
               and report["coverage"]["ioc_requested"] is ioc
-              and report["coverage"]["execution_authorized"] is False
+              and coverage["execution_authorized"] is False
+              and (coverage.get("installed_tool_admission") == "not_performed"
+                   or (legacy_checker and "installed_tool_admission" not in coverage))
               and report["coverage"]["build"] == "not_performed"
               and len(stages) == len(expected) and {s["id"]: s["status"] for s in stages} == expected
           )

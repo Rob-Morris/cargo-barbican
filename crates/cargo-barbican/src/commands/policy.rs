@@ -53,7 +53,7 @@ const GITHUB_WORKFLOW_PATH: &str = ".github/workflows/barbican.yml";
 /// so the workflow's own `${{ ... }}` expressions pass through verbatim rather
 /// than colliding with Rust's format braces. Third-party actions are pinned by
 /// full commit SHA to match the repo's own dogfooded `ci.yml`.
-const GITHUB_CI_WORKFLOW: &str = r#"# Synced from cargo-barbican v0.49.1
+const GITHUB_CI_WORKFLOW: &str = r#"# Synced from cargo-barbican v0.50.0
 #
 # cargo-barbican CI enforcement gate.
 #
@@ -100,11 +100,13 @@ jobs:
         name: Set up the exact verified Barbican release
         uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
         with:
-          version: 0.49.1
+          version: 0.50.0
       - id: toolchain
-        name: Install the pinned Rust toolchain
-        # Reads rust-toolchain.toml; pin your toolchain there for reproducible gates.
-        run: rustup toolchain install
+        name: Install the independently reviewed Rust toolchain
+        # Select this release in trusted runner setup and keep the repository pin in agreement.
+        run: |
+          rustup toolchain install 1.95.0 --component rustfmt --component clippy
+          rustup default 1.95.0
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
       - id: scanners
         name: Install the reviewed scanner delegates
@@ -949,7 +951,7 @@ mod tests {
         );
         assert!(!GITHUB_CI_WORKFLOW.contains("cargo barbican inventory --enforce"));
         assert!(GITHUB_CI_WORKFLOW.contains("cargo install --locked"));
-        assert!(GITHUB_CI_WORKFLOW.contains("version: 0.49.1"));
+        assert!(GITHUB_CI_WORKFLOW.contains("version: 0.50.0"));
         assert!(
             GITHUB_CI_WORKFLOW
                 .contains("Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057")

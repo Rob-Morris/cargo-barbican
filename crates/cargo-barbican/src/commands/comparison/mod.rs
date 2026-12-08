@@ -25,12 +25,6 @@ use inputs::Inputs;
 use releases::Releases;
 use report::{Failure, Report, Status};
 
-pub(super) fn requires_installed_admission(config: &barbican::BarbicanConfig) -> bool {
-    config.toolchain.require_admission
-        || config.tools.admission_scope.is_some()
-        || !config.tools.exception_records.is_empty()
-}
-
 /// A closed human log must not suppress the machine result or change a check decision.
 struct Diagnostics<'a>(Option<&'a mut dyn Write>);
 impl Write for Diagnostics<'_> {
@@ -189,8 +183,19 @@ fn compare(
     })?;
     let manifests = super::loaders::ManifestSource::Captured(&candidate.texts);
     report.owner("inventory", budget, log, |out, _| {
-        inventory::run_inventory(&root, manifests, &evaluation, now, true, out)
-            .map(CheckOutcome::from_policy_exit)
+        evaluation
+            .require_root(&root)
+            .and_then(|()| evaluation.recheck())
+            .map_err(|reason| CommandError::Io(std::io::Error::other(reason)))?;
+        inventory::run_inventory::<evaluator::Evaluation>(
+            &root,
+            manifests,
+            inventory::InventoryGraphSource::Captured(graph),
+            now,
+            true,
+            out,
+        )
+        .map(CheckOutcome::from_policy_exit)
     })?;
     report.owner("audit", budget, log, |out, errors| {
         audit::run_audit_outcome(
@@ -449,6 +454,110 @@ mod tests {
         assert!(
             matches!(Inputs::candidate(temp.path(),&budget),Err(detail) if detail.contains("entry count"))
         );
+    }
+
+    #[test]
+    fn tool_bundle_requires_declared_bytes_in_both_policy_trees() {
+        let scratch = ScratchDir::create("barbican-compare-tool-bundle", false).unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let policy = root.join("approved");
+        let candidate = root.join("candidate");
+        let bundle = b"inert tool admission bundle";
+        let checksum = barbican::cargo_tool::sha256(bundle);
+        for dir in [&policy, &candidate] {
+            fs::create_dir(dir).unwrap();
+            fs::write(dir.join("reviewed-targets.toml"), format!(
+                "[[rust.tools]]\nsubject_id='cargo-tool:subject:v1:{DIGEST}'\nrecord='bundle.json'\nrecord_sha256='{checksum}'\n"
+            )).unwrap();
+        }
+        let budget = Budget::new(false).unwrap();
+        let digest = || policy::policy_digest(&policy, &candidate, true, &budget);
+        assert!(
+            matches!(digest(), Err(policy::PolicyError::Unavailable(detail)) if detail.contains("missing protected policy record: bundle.json"))
+        );
+        for dir in [&policy, &candidate] {
+            fs::write(dir.join("bundle.json"), bundle).unwrap();
+        }
+        digest().unwrap();
+        fs::write(candidate.join("bundle.json"), "revised").unwrap();
+        assert!(
+            matches!(digest(), Err(policy::PolicyError::Mismatch(path)) if path == "bundle.json")
+        );
+        fs::write(policy.join("bundle.json"), "revised").unwrap();
+        assert!(
+            matches!(digest(), Err(policy::PolicyError::Unavailable(detail)) if detail.contains("tool admission bundle digest differs"))
+        );
+    }
+
+    #[test]
+    fn tool_ioc_grants_bind_the_underlying_review_bytes_on_every_capture() {
+        use barbican::ioc;
+        let scratch = ScratchDir::create("barbican-compare-tool-ioc", false).unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let policy = root.join("approved");
+        let candidate = root.join("candidate");
+        let source = ioc::Source {
+            name: "fixture".into(),
+            version: "1.0.0".into(),
+            origin: ioc::Origin::CratesIo {
+                archive_sha256: ioc::digest(b"fixture archive"),
+            },
+        };
+        let mut scan = ioc::ScanAccumulator::new(source).unwrap();
+        let scope = ioc::Scope {
+            build_script_paths: std::collections::BTreeSet::from(["build.rs".into()]),
+            ..Default::default()
+        };
+        scan.scan_file(
+            "build.rs",
+            b"// Example documentation mentions Command::new(",
+            &scope,
+            &mut ioc::ScanBudget::default(),
+        )
+        .unwrap();
+        let inspection = scan.finish(None);
+        let mut record = ioc::parse_review(&ioc::scaffold_review(&inspection).unwrap()).unwrap();
+        record.reviewer = "Fixture reviewer".into();
+        record.reviewed_at_utc = Some(100);
+        record.conclusion = ioc::Conclusion::FalsePositive;
+        record.rationale = "The inert comment documents a method name.".into();
+        let review = ioc::render_review(&record).unwrap();
+        let grant = json!({
+            "record_kind":"ioc", "schema_version":1,
+            "subject_id":{"kind":"subject","schema_version":1,"sha256":DIGEST},
+            "policy_sha256": DIGEST, "record":"review.md", "record_sha256":ioc::digest(review.as_bytes())
+        });
+        for dir in [&policy, &candidate] {
+            fs::create_dir(dir).unwrap();
+            fs::write(
+                dir.join("barbican.toml"),
+                "[tools]\nadmission_scope='fixture'\nexception_records=['grant.json']\n",
+            )
+            .unwrap();
+            fs::write(dir.join("grant.json"), grant.to_string()).unwrap();
+            fs::write(dir.join("review.md"), &review).unwrap();
+        }
+        let budget = Budget::new(false).unwrap();
+        let digest = || policy::policy_digest(&policy, &candidate, true, &budget);
+        let original = digest().unwrap();
+        fs::write(candidate.join("review.md"), "different bytes").unwrap();
+        assert!(
+            matches!(digest(), Err(policy::PolicyError::Mismatch(path)) if path == "review.md")
+        );
+        for dir in [&policy, &candidate] {
+            fs::remove_file(dir.join("review.md")).unwrap();
+        }
+        assert!(
+            matches!(digest(), Err(policy::PolicyError::Unavailable(detail)) if detail.contains("review.md"))
+        );
+        let revised = format!("{review}\nAdditional fixture reviewer context.");
+        let mut revised_grant = grant;
+        revised_grant["record_sha256"] = json!(ioc::digest(revised.as_bytes()));
+        for dir in [&policy, &candidate] {
+            fs::write(dir.join("review.md"), &revised).unwrap();
+            fs::write(dir.join("grant.json"), revised_grant.to_string()).unwrap();
+        }
+        assert_ne!(digest().unwrap(), original);
     }
 
     #[test]

@@ -129,12 +129,41 @@ pub fn cargo_config_metadata_probe_control_key(
         Some(toml::Value::Table(_)) => return Ok(Some("env")),
         Some(_) => return Err(CargoConfigError::InvalidEnvironmentTable),
     }
+    if table.get("unstable").is_some_and(|value| {
+        value
+            .as_table()
+            .is_none_or(|values| values.keys().any(|key| key != "json-target-spec"))
+    }) {
+        return Ok(Some("unstable"));
+    }
     // Unstable host configuration can take precedence over encoded Rust flags.
     Ok(match table.get("host") {
         None => None,
         Some(toml::Value::Table(host)) if host.is_empty() => None,
         Some(_) => Some("host"),
     })
+}
+
+/// Cargo accepts either one build target or an array. The caller checks these names
+/// against the built-in target list of the selected physical compiler.
+pub fn inventory_build_targets(text: &str) -> Result<Vec<String>, CargoConfigError> {
+    let config = parse_cargo_config(text)?;
+    let Some(target) = config.get("build").and_then(|build| build.get("target")) else {
+        return Ok(Vec::new());
+    };
+    match target {
+        toml::Value::String(target) => Ok(vec![target.clone()]),
+        toml::Value::Array(targets) => targets
+            .iter()
+            .map(|target| {
+                target
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or(CargoConfigError::InvalidBuildTarget)
+            })
+            .collect(),
+        _ => Err(CargoConfigError::InvalidBuildTarget),
+    }
 }
 
 /// Returns the first cargo config key from [`SOURCE_OVERRIDE_KEYS`] present
@@ -179,6 +208,8 @@ pub fn cargo_config_toolchain_executable_control_key(
 
 #[derive(Debug, Error)]
 pub enum CargoConfigError {
+    #[error("Cargo build.target must name built-in targets")]
+    InvalidBuildTarget,
     #[error("cargo config env must be a TOML table")]
     InvalidEnvironmentTable,
     #[error("unable to parse cargo config: {0}")]

@@ -626,7 +626,8 @@ fn inventory_enforce_fails_closed_without_exact_graph_facts() {
     assert_eq!(exit_code, ExitCode::from(1));
     assert!(stderr.is_empty());
     assert!(stdout.contains("exact direct-dependency facts were not collected"));
-    assert!(stdout.contains("Cargo.lock needs to be updated but --frozen was passed"));
+    assert!(stdout.contains("frozen Cargo metadata failed"));
+    assert!(!stdout.contains("Cargo.lock needs to be updated"));
     assert!(!stdout.contains("no direct-dependency diagnostic was recorded"));
     assert!(stdout.contains(
         "direct-dependency coverage floor: NOT READY (exact direct-dependency graph facts were not collected)"
@@ -1096,7 +1097,7 @@ fn inventory_renders_offline_report_when_frozen_metadata_fails() {
         )
     );
     assert!(stdout.contains(
-        "live graph surface status: not collected; live graph surface collection failed: command exited with status 1; stderr: the lock file needs to be updated but --frozen was passed\\x9b[2K"
+        "live graph surface status: not collected; live graph surface collection failed: frozen Cargo metadata failed; inspect the cached dependency inputs and retry"
     ));
     assert!(stdout.contains(
         "live graph surface remediation: resolve the reported graph or metadata issue, then rerun inventory"
@@ -1138,7 +1139,7 @@ fn inventory_not_collected_state_prevents_clean_next_action() {
         )
     );
     assert!(stdout.contains(
-        "live graph surface status: not collected; live graph surface collection failed: command exited with status 1; stderr: invalid metadata package: évil"
+        "live graph surface status: not collected; live graph surface collection failed: frozen Cargo metadata failed; inspect the cached dependency inputs and retry"
     ));
     assert!(
         stdout.contains(
@@ -1350,7 +1351,9 @@ plain = { path = "plain" }
     )
     .unwrap();
     let run = |args: &[&str]| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_cargo-barbican"))
+        std::process::Command::new("sh")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/with-reviewed-rust.sh"))
+            .arg(env!("CARGO_BIN_EXE_cargo-barbican"))
             .current_dir(&root)
             .args(args)
             .output()
@@ -1696,5 +1699,106 @@ rustflags = ['--barbican-inventory-invalid-test-flag']
         let stderr = String::from_utf8(stderr).unwrap();
         assert!(stderr.contains(expected), "{stderr}");
         assert!(!stderr.contains("/not-invoked"), "{stderr}");
+    }
+}
+
+#[test]
+fn inventory_workspace_governance_is_established_before_collecting() {
+    let temp = fresh_temp_dir();
+    let candidate = temp.join("candidate");
+    let governed = temp.join("governed");
+    fs::create_dir(&candidate).unwrap();
+    fs::create_dir(&governed).unwrap();
+    for root in [&candidate, &governed] {
+        fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+    }
+    fs::write(
+        governed.join("barbican.toml"),
+        "[toolchain]\nrequire_admission=true\nadmission_scope='fixture'\n",
+    )
+    .unwrap();
+    for (manifest, first_cargo_count, message) in [
+        (
+            "[project]\nname='member'\nversion='1.0.0'\nworkspace='../governed'\n",
+            0,
+            "legacy [project]",
+        ),
+        (
+            "[package]\nname='member'\nversion='1.0.0'\nworkspace='../governed'\n",
+            0,
+            "external workspace requires admission",
+        ),
+        (
+            "[workspace]\n",
+            1,
+            "discovered workspace requires admission",
+        ),
+    ] {
+        fs::write(candidate.join("Cargo.toml"), manifest).unwrap();
+        let runner =
+            FakeCommandRunner::default().with_workspace_manifest(&governed.join("Cargo.toml"));
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let code = run_cli_with_runner(
+            Cli::parse_from(["cargo-barbican", "inventory"]),
+            &candidate,
+            &FakeCratesIoClient::default(),
+            &runner,
+            &mut stdout,
+            &mut stderr,
+        )
+        .unwrap();
+        let (stdout, stderr) = (
+            String::from_utf8(stdout).unwrap(),
+            String::from_utf8(stderr).unwrap(),
+        );
+        assert_eq!(code, ExitCode::from(1), "{stdout} {stderr}");
+        assert!(stderr.contains(message), "{stderr}");
+        assert!(stdout.is_empty());
+        assert_eq!(
+            runner.cargo_locate_project_calls.borrow().len(),
+            first_cargo_count
+        );
+        assert_eq!(runner.frozen_metadata_calls(), 0);
+    }
+}
+
+#[test]
+fn inventory_launch_refusal_cannot_select_an_ambiguous_or_empty_manifest() {
+    for (manifest, plain_exit) in [
+        ("[workspace]\n", ExitCode::SUCCESS),
+        (
+            "[package]\nname='member'\nversion='1.0.0'\n",
+            ExitCode::SUCCESS,
+        ),
+        ("[dependencies]\n", ExitCode::from(1)),
+    ] {
+        let root = fresh_temp_dir();
+        write_covered_enforce_fixture(&root);
+        fs::write(root.join("Cargo.toml"), manifest).unwrap();
+        let runner = FakeCommandRunner {
+            inventory_launch_refusal: Some("no independently selected toolchain".into()),
+            ..FakeCommandRunner::default()
+        };
+        for (args, expected) in [
+            (vec!["cargo-barbican", "inventory"], plain_exit),
+            (
+                vec!["cargo-barbican", "inventory", "--enforce"],
+                ExitCode::from(1),
+            ),
+        ] {
+            let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+            let code = run_cli_with_runner(
+                Cli::parse_from(args),
+                &root,
+                &FakeCratesIoClient::default(),
+                &runner,
+                &mut stdout,
+                &mut stderr,
+            )
+            .unwrap();
+            assert_eq!(code, expected, "{}", String::from_utf8_lossy(&stderr));
+            assert!(runner.cargo_locate_project_calls.borrow().is_empty());
+            assert_eq!(runner.frozen_metadata_calls(), 0);
+        }
     }
 }

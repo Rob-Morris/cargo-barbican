@@ -2,7 +2,7 @@ use std::path::Path;
 
 use barbican::cargo_config_lockfile_selection_key;
 
-use crate::command_runner::{CommandRunner, cargo_home_from_environment};
+use crate::command_runner::{CommandRunner, cargo_home_for_process};
 
 use super::CommandError;
 use super::loaders::{EffectiveCargoConfig, load_effective_cargo_configs};
@@ -11,7 +11,7 @@ pub(super) fn check_execution_root<R: CommandRunner + ?Sized>(
     current_dir: &Path,
     runner: &R,
 ) -> Result<(), CommandError> {
-    let cargo_home = cargo_home_from_environment(|name| runner.environment_variable(name))
+    let cargo_home = cargo_home_for_process(current_dir, |name| runner.environment_variable(name))
         .ok_or(CommandError::CargoHomeUnresolved)?;
     check_configs(&load_effective_cargo_configs(current_dir, &cargo_home)?)
 }

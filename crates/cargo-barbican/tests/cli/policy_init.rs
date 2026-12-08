@@ -346,7 +346,7 @@ fn policy_init_creates_minimal_scaffold_and_next_steps() {
     assert!(rendered.contains("- docs/dependency-reviews: created\n"));
     assert!(rendered.contains("- docs/dependency-reviews/README.md: created\n"));
     assert!(rendered.contains(
-        "Adoption guide: https://github.com/Rob-Morris/cargo-barbican/blob/v0.49.1/docs/user/adoption.md"
+        "Adoption guide: https://github.com/Rob-Morris/cargo-barbican/blob/v0.50.0/docs/user/adoption.md"
     ));
     assert!(rendered.contains("Review current dependencies"));
     assert!(stderr.is_empty());
@@ -369,7 +369,7 @@ fn policy_init_without_ci_does_not_emit_workflow() {
     assert!(!temp_dir.join(".github/workflows/barbican.yml").exists());
     let rendered = String::from_utf8(stdout).expect("stdout should be utf8");
     assert!(rendered.contains("self init --ci github"));
-    assert!(rendered.contains("blob/v0.49.1/docs/user/ci.md#pre-commit-hook"));
+    assert!(rendered.contains("blob/v0.50.0/docs/user/ci.md#pre-commit-hook"));
     assert!(stderr.is_empty());
 }
 
@@ -424,7 +424,7 @@ fn policy_init_ci_github_emits_enforcement_workflow() {
     );
     assert!(!workflow.contains("cargo barbican inventory --enforce"));
     assert!(workflow.contains("cargo install --locked"));
-    assert!(workflow.contains("version: 0.49.1"));
+    assert!(workflow.contains("version: 0.50.0"));
     assert!(
         workflow
             .contains("uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057")
@@ -1220,11 +1220,50 @@ fn comparison_profile_validates_immutable_authorities_and_distinct_selection() {
 }
 
 #[test]
+fn comparison_legacy_checker_supports_only_ungoverned_tool_profiles() {
+    for governed in [true, false] {
+        let root = fresh_temp_dir();
+        write_root_manifest(&root);
+        fs::write(
+            root.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel='1.95.0'\n",
+        )
+        .unwrap();
+        if governed {
+            fs::write(
+                root.join("barbican.toml"),
+                "[tools]\nadmission_scope='fixture'\n",
+            )
+            .unwrap();
+        }
+        let mut profile = comparison_profile(false);
+        profile["checker_version"] = "0.49.1".into();
+        let (status, output) = comparison_init(&root, &profile);
+        if governed {
+            assert_eq!(status, ExitCode::FAILURE);
+            assert!(output.contains("newer than v0.49.1"), "{output}");
+        } else {
+            assert_eq!(status, ExitCode::SUCCESS, "{output}");
+        }
+        assert_eq!(
+            root.join(".github/workflows/barbican-comparison.yml")
+                .exists(),
+            !governed
+        );
+    }
+}
+
+#[test]
 fn comparison_profile_generates_only_the_selected_controller_and_preserves_existing_files() {
     for (ioc, runner) in [(false, "macos-26"), (true, "ubuntu-24.04")] {
         let root = fresh_temp_dir();
         write_root_manifest(&root);
-        let release = if ioc { "1.97.1" } else { "1.95.0" };
+        let release = if ioc { "1.97.1" } else { "1.100.1" };
+        fs::write(
+            root.join("barbican.toml"),
+            "[tools]\nadmission_scope='fixture'\n",
+        )
+        .unwrap();
         fs::write(
             root.join("rust-toolchain.toml"),
             format!("[toolchain]\nchannel='{release}'\n"),

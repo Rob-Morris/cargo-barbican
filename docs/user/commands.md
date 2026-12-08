@@ -898,7 +898,7 @@ the current workspace.
 cargo barbican inventory [--enforce]
 ```
 
-The command is local-only and read-only. It reads:
+Inventory leaves the selected workspace and lockfile unchanged. Its frozen Cargo query can use the existing source cache and update Cargo-home accounting and locks. It reads:
 
 - `Cargo.lock`
 - workspace `Cargo.toml` manifests
@@ -909,6 +909,12 @@ The command is local-only and read-only. It reads:
   dependency declarations and live graph execution surfaces; exact direct
   package identities come from matching those declarations to `Cargo.lock`
   dependency edges
+
+Barbican binds one independently selected installed Cargo and compiler before locating the workspace and collecting metadata. With admission enabled, invoke the trusted executable directly with the existing repository and store options. An admission failure stops the command. Ordinary Rustup selection uses operator-owned settings and physical tools on native macOS ARM64 and GNU Linux x86-64. The ordinary release matrix checks exact Cargo/compiler identities and the default-feature, unfiltered graph for each supported release. See [toolchain selection](toolchains.md#ordinary-inventory-selection).
+
+Both ordinary lock paths inspect the effective Cargo configuration and preserve graph-changing inputs, including source replacement and patches. Set an absolute `CARGO_HOME` to select a known configuration and source cache. Nonempty Cargo `[env]` or `[host]` tables, compiler/wrapper overrides and unqualified host or custom-target controls prevent live collection. This includes `MACOSX_DEPLOYMENT_TARGET = { value = "11.0", force = false }` in Cargo's environment table. Move a build-only deployment target to the build step when doing so preserves the graph under review. Protected comparison uses its own captured inputs and qualification.
+
+When ordinary launch selection fails before discovery, plain inventory can render offline findings from a strict lock only at a statically proved workspace root or unambiguous standalone package. Run from that root or correct the operator selection. If a trusted discovery established the workspace, a refused probe leaves strict static findings available. An unsupported-identity observation still needs a corroborating frozen graph. Enforced inventory and both ordinary Gatehouse workflows require the exact coverage floor.
 
 The report includes rollups, direct dependency exact-pin status, resolved
 crates.io packages and checksums, non-crates.io sources, reviewed-family

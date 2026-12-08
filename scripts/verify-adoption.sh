@@ -20,7 +20,7 @@ trap 'rm -f "$adoption_log"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-if cargo test --locked -p cargo-barbican --test adoption_e2e -- --ignored --nocapture > "$adoption_log" 2>&1; then
+if sh scripts/with-reviewed-rust.sh cargo test --locked -p cargo-barbican --test adoption_e2e -- --ignored --nocapture > "$adoption_log" 2>&1; then
   cat "$adoption_log"
 else
   cat "$adoption_log" >&2

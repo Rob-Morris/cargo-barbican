@@ -79,7 +79,7 @@ fi
 
 case "$MODE" in
   barbican)
-    cargo run --locked --bin cargo-barbican -- gatehouse pre-release
+    sh scripts/with-reviewed-rust.sh cargo run --locked --bin cargo-barbican -- gatehouse pre-release
     ;;
   vanilla)
     printf '%s\n' "verify: vanilla fallback on ${BRANCH:-unknown branch}; record the reason in .canary--pre-commit"

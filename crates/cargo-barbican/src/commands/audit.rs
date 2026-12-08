@@ -211,7 +211,7 @@ where
     let source_context = load_current_lockfile(current_dir, Path::new("Cargo.lock"));
     let source_lockfile = source_context.as_ref().ok();
     let source_policy_context = match (|| {
-        let home = crate::command_runner::cargo_home_from_environment(|name| {
+        let home = crate::command_runner::cargo_home_for_process(current_dir, |name| {
             runner.environment_variable(name)
         })
         .ok_or(CommandError::CargoHomeUnresolved)?;
@@ -243,17 +243,32 @@ where
     let licenses_posture = explicit_policy.licenses_posture;
     let native_ignores = load_native_delegated_ignores(current_dir)?;
     let uses_cargo_audit = explicit_policy.uses_cargo_audit();
-    if ensure_delegate_available(runner, Delegate::CargoDeny, stderr)?.is_some() {
-        return Ok(super::CheckOutcome::Unavailable);
-    }
-
-    if uses_cargo_audit
-        && ensure_delegate_available(runner, Delegate::CargoAudit, stderr)?.is_some()
+    let scratch = ScratchDir::create("cargo-barbican-audit", false).map_err(CommandError::Io)?;
+    if ensure_delegate_available(
+        runner,
+        Delegate::CargoDeny,
+        current_dir,
+        current_dir,
+        stderr,
+    )?
+    .is_some()
     {
         return Ok(super::CheckOutcome::Unavailable);
     }
 
-    let scratch = ScratchDir::create("cargo-barbican-audit", false).map_err(CommandError::Io)?;
+    if uses_cargo_audit
+        && ensure_delegate_available(
+            runner,
+            Delegate::CargoAudit,
+            current_dir,
+            scratch.path(),
+            stderr,
+        )?
+        .is_some()
+    {
+        return Ok(super::CheckOutcome::Unavailable);
+    }
+
     let generated_config = explicit_policy
         .runtime_config(user_deny_toml.as_deref())
         .map_err(|error| CommandError::Io(io::Error::other(error)))?;
@@ -385,12 +400,14 @@ where
 fn ensure_delegate_available<R>(
     runner: &R,
     delegate: Delegate,
+    workspace: &Path,
+    cwd: &Path,
     stderr: &mut dyn Write,
 ) -> Result<Option<ExitCode>, CommandError>
 where
     R: CommandRunner + ?Sized,
 {
-    match runner.delegate_available(delegate) {
+    match runner.delegate_available(delegate, workspace, cwd) {
         Ok(true) => Ok(None),
         Ok(false) => fail(
             stderr,

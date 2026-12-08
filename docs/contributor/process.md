@@ -103,6 +103,16 @@ Use a new version if a protected tag's source needs correction.
 
 ## Verification Expectations
 
+Native inventory and Gatehouse tests use the same operator-controlled tool selection as the CLI. When your Rustup default differs from the repository's independently reviewed 1.95.0 release, run a direct native test target from the repository root with the maintained verification wrapper:
+
+```sh
+sh scripts/check_vendored_source.sh
+sh scripts/with-reviewed-rust.sh cargo test --locked -p cargo-barbican --test scanner_dispatch
+```
+
+The wrapper requires the exact native slot to be installed. It reuses a matching default or creates a temporary private Rustup home with a physical copy of the installed slot, then removes it on exit. It leaves your operator settings unchanged. For both verification jobs in the same temporary home, use `sh scripts/with-reviewed-rust.sh sh -c 'sh scripts/verify.sh && sh scripts/verify-adoption.sh'`. Hosted runners select the reviewed release in trusted setup before running Cargo.
+
+
 The standalone release-installer contract tests require existing trusted
 `python3`, `jq` and the native C compiler. They compile only a small authored
 inert fixture, use jq to exercise the verified-result query subset, and fake

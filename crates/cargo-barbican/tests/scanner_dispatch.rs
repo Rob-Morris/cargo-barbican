@@ -227,18 +227,18 @@ fn exercise_scanner_runner() {
     let scratch = root.join("scratch");
     match std::env::var("BARBICAN_SCANNER_MODE").as_deref() {
         Ok("audit-failed") => {
-            let audit = RealCommandRunner
+            let audit = RealCommandRunner::default()
                 .cargo_audit_json(&scratch, &workspace.join("Cargo.lock"))
                 .unwrap();
             assert_eq!(audit.exit_code, Some(42));
             assert!(matches!(
-                RealCommandRunner.cargo_audit(&workspace),
+                RealCommandRunner::default().cargo_audit(&workspace),
                 Err(RunnerError::Exited { code: Some(42), .. })
             ));
             return;
         }
         Ok("deny-failed") => {
-            let deny = RealCommandRunner
+            let deny = RealCommandRunner::default()
                 .cargo_deny_json(
                     &workspace,
                     &scratch.join("deny.toml"),
@@ -250,7 +250,7 @@ fn exercise_scanner_runner() {
         }
         _ => {}
     }
-    let deny = RealCommandRunner
+    let deny = RealCommandRunner::default()
         .cargo_deny_json(
             &workspace,
             &scratch.join("deny.toml"),
@@ -278,7 +278,7 @@ fn exercise_scanner_runner() {
             .trim(),
         workspace.canonicalize().unwrap().to_str().unwrap()
     );
-    let audit = RealCommandRunner
+    let audit = RealCommandRunner::default()
         .cargo_audit_json(&scratch, &workspace.join("Cargo.lock"))
         .unwrap();
     assert_eq!(audit.exit_code, Some(0));
@@ -301,7 +301,9 @@ fn exercise_scanner_runner() {
         scratch.canonicalize().unwrap().to_str().unwrap()
     );
     assert_eq!(
-        RealCommandRunner.cargo_audit(&workspace).unwrap(),
+        RealCommandRunner::default()
+            .cargo_audit(&workspace)
+            .unwrap(),
         audit.stdout
     );
     assert_eq!(

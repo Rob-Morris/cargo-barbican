@@ -697,9 +697,9 @@ impl AcceptedContext<'_> {
             operation.ok_or("activation did not evaluate current eligibility")?,
         ))
     }
-    pub fn continuing_check(&self, rustup_home: &Path, now: i64) -> Result<()> {
-        let (_, installed) = self.installed(rustup_home)?;
-        self.recheck_before_effects(EligibilityPurpose::ContinuingUse, Some(&installed), now)
-            .map(|_| ())
+    pub fn continuing_check(&self, rustup_home: &Path, now: i64) -> Result<std::path::PathBuf> {
+        let (verified, installed) = self.installed(rustup_home)?;
+        self.recheck_before_effects(EligibilityPurpose::ContinuingUse, Some(&installed), now)?;
+        Ok(verified.slot)
     }
 }

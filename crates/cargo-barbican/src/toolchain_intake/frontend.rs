@@ -7,8 +7,8 @@ use super::{
     trust::{self, Trust},
 };
 use crate::cli::{
-    AuditOutputFormat, Cli, Command, GatehouseCommand, ToolchainCommand, ToolchainOperationArgs,
-    ToolchainProfile, ToolchainTrustCommand,
+    AuditOutputFormat, Cli, Command, ToolchainCommand, ToolchainOperationArgs, ToolchainProfile,
+    ToolchainTrustCommand,
 };
 use barbican::rust_distribution::{Encoding, Profile, SelectionRequest};
 use barbican::toolchain_admission::{
@@ -710,33 +710,95 @@ fn repo_review_id(repo: &RepoContext) -> Result<Sha256Digest> {
     Ok(id.clone())
 }
 
+pub(crate) struct GateContext {
+    pub root: PathBuf,
+    pub admitted_bin: Option<PathBuf>,
+}
+
 pub(crate) fn gate_preflight(
     cli: &Cli,
     current: &Path,
     now: OffsetDateTime,
-) -> Result<Option<PathBuf>> {
-    let gated = matches!(
-        &cli.command,
-        Command::Verify
-            | Command::Gatehouse {
-                command: GatehouseCommand::PreRelease { .. } | GatehouseCommand::PolicyCheck { .. }
-            }
-            | Command::Toolchain {
-                command: ToolchainCommand::Check
-            }
-    );
+) -> Result<Option<GateContext>> {
+    let gated = cli.uses_ordinary_inventory()
+        || matches!(
+            cli.command,
+            Command::Verify
+                | Command::Toolchain {
+                    command: ToolchainCommand::Check
+                }
+        );
     if !gated {
         if cli.repo.is_some() || cli.data_dir.is_some() || cli.cache_dir.is_some() {
             return Err("toolchain storage/context flags apply only to toolchain commands and verify/release gates".into());
         }
         return Ok(None);
     }
+    let ordinary_inventory = matches!(cli.command, Command::Inventory { .. });
+    if cli.uses_ordinary_inventory() {
+        // Establish possible external governance before Cargo interprets the member's workspace pointer.
+        let start = cli
+            .repo
+            .as_ref()
+            .map_or_else(|| current.to_path_buf(), |path| current.join(path));
+        for directory in start.ancestors() {
+            if let Some(bytes) = repo::read_optional(directory, Path::new("Cargo.toml"))? {
+                let text =
+                    std::str::from_utf8(&bytes).map_err(|_| "invalid UTF-8 Cargo manifest")?;
+                let manifest = barbican::tool_inputs::source_manifest(text).map_err(
+                    |_| "cannot establish workspace governance from malformed Cargo.toml",
+                )?;
+                if manifest.get("project").is_some() {
+                    return Err("legacy [project] cannot establish inventory workspace governance; use [package]".into());
+                }
+                if let Some(pointer) = manifest.get("package").and_then(|p| p.get("workspace")) {
+                    let relative = pointer
+                        .as_str()
+                        .ok_or("invalid package.workspace governance pointer")?;
+                    if relative.is_empty()
+                        || relative.trim() != relative
+                        || relative.chars().any(char::is_control)
+                    {
+                        return Err("ambiguous package.workspace path; supply a canonical workspace reference".into());
+                    }
+                    let pointed = directory.join(relative).canonicalize().map_err(
+                        |_| "cannot establish external workspace governance; supply --repo",
+                    )?;
+                    let lexical = crate::commands::normalise_lexically(
+                        &directory
+                            .canonicalize()
+                            .map_err(|_| "cannot establish invocation directory")?
+                            .join(relative),
+                    );
+                    if lexical != pointed {
+                        return Err("ambiguous package.workspace traversal; use a canonical workspace reference".into());
+                    }
+                    if !directory.starts_with(&pointed) && repo::discover(&pointed, None)?.is_some()
+                    {
+                        return Err("external workspace requires admission; invoke the trusted binary with --repo at its governance root".into());
+                    }
+                }
+                break;
+            }
+        }
+    }
     let repo = repo::discover(current, cli.repo.as_deref())?;
+    if ordinary_inventory
+        && (cli.repo.is_some() || cli.data_dir.is_some() || cli.cache_dir.is_some())
+        && !repo
+            .as_ref()
+            .is_some_and(|repo| repo.config.toolchain.require_admission)
+    {
+        return Err("inventory storage/context flags require toolchain admission".into());
+    }
     let Some(repo) = repo else {
         return Ok(None);
     };
     if !repo.config.toolchain.require_admission {
-        return Ok(Some(repo.root));
+        return Ok(Some(GateContext {
+            root: repo.root,
+            admitted_bin: None,
+        }));
     }
     let home = std::env::var_os("RUSTUP_HOME")
         .map(PathBuf::from)
@@ -793,7 +855,7 @@ pub(crate) fn gate_preflight(
                 .into(),
         );
     }
-    context.continuing_check(&home, now.unix_timestamp())?;
+    let verified_slot = context.continuing_check(&home, now.unix_timestamp())?;
     let accepted_slot = format!(
         "{}-{}",
         context.review.subject.record().release,
@@ -804,5 +866,8 @@ pub(crate) fn gate_preflight(
     }
     super::paths::validate_native_selection(&repo.root, &home, Some(&accepted_slot))?;
     repo.recheck()?;
-    Ok(Some(repo.root))
+    Ok(Some(GateContext {
+        root: repo.root,
+        admitted_bin: Some(verified_slot.join("bin")),
+    }))
 }

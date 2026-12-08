@@ -123,8 +123,8 @@ fn gatehouse_pre_release_rejects_degraded_workspace_discovery() {
     assert_eq!(exit_code, ExitCode::from(1));
     assert!(stdout.is_empty());
     let rendered = String::from_utf8(stderr).expect("stderr should be utf8");
-    assert!(rendered.contains("unable to locate Cargo workspace root"));
-    assert!(rendered.contains("invalid package name"));
+    assert!(rendered.contains("inventory workspace discovery failed"));
+    assert!(!rendered.contains("invalid package name"));
     assert_eq!(runner.frozen_metadata_calls(), 0);
     assert!(runner.recorded_deny_json_calls().is_empty());
     assert_eq!(*runner.build_calls.borrow(), 0);

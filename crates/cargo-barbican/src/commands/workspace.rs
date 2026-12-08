@@ -96,6 +96,30 @@ pub(crate) fn discover_workspace_root<R: CommandRunner + ?Sized>(
     })
 }
 
+pub(super) fn proved_static_root(current: &Path) -> Option<PathBuf> {
+    let root = current.canonicalize().ok()?;
+    let text = read_manifest(&root, Path::new("Cargo.toml")).ok()?;
+    let manifest = barbican::tool_inputs::source_manifest(&text).ok()?;
+    if !manifest
+        .get("workspace")
+        .is_some_and(serde_json::Value::is_object)
+        && manifest
+            .get("package")
+            .and_then(|package| package.get("name"))
+            .and_then(|name| name.as_str())
+            .is_none_or(|name| name.trim().is_empty())
+    {
+        return None;
+    }
+    match parse_workspace_root_directive("Cargo.toml", &text).ok()? {
+        WorkspaceRootDirective::WorkspaceRoot => Some(root),
+        WorkspaceRootDirective::Standalone if root.ancestors().skip(1).all(|p|
+            matches!(fs::symlink_metadata(p.join("Cargo.toml")), Err(error) if error.kind() == io::ErrorKind::NotFound)
+        ) => Some(root),
+        _ => None,
+    }
+}
+
 fn discover_workspace_root_fallback_for_directive(
     package_dir: &Path,
     directive: &WorkspaceRootDirective,
@@ -163,7 +187,7 @@ fn discover_workspace_root_fallback(package_dir: &Path) -> Result<PathBuf, Comma
     Ok(package_dir.to_path_buf())
 }
 
-fn normalise_lexically(path: &Path) -> PathBuf {
+pub(crate) fn normalise_lexically(path: &Path) -> PathBuf {
     let mut normalised = PathBuf::new();
     for component in path.components() {
         match component {

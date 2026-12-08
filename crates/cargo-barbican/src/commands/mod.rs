@@ -68,6 +68,7 @@ pub(crate) use render::{
     render_incomplete_release_age_exception_review_record, render_release_age_report,
 };
 pub(crate) use self_management::parse_barbican_version;
+pub(crate) use workspace::normalise_lexically;
 pub(crate) use workspace::{
     REVIEW_RECORDS_DIR, collect_relative_files_matching, insert_review_root_paths, review_paths,
     workspace_manifest_paths,
@@ -174,7 +175,7 @@ fn run_at(
     }
     let authenticated_original_sources = base_url == DEFAULT_CRATES_IO_BASE_URL;
     let client = UreqCratesIoClient::new(base_url);
-    let runner = RealCommandRunner;
+    let runner = RealCommandRunner::default();
     dispatch_command(
         cli,
         &current_dir,
@@ -313,11 +314,93 @@ where
     self_management::check_before_discovery(&cli, current_dir)?;
     let static_root = crate::toolchain_intake::gate_preflight(&cli, current_dir, now)
         .map_err(CommandError::ToolchainIntake)?;
-    let current_dir = static_root.as_deref().unwrap_or(current_dir);
+    let current_dir = static_root
+        .as_ref()
+        .map_or(current_dir, |context| context.root.as_path());
     lockfile_identity::check_execution_root(current_dir, runner)?;
+    let admitted_bin = static_root
+        .as_ref()
+        .and_then(|context| context.admitted_bin.as_deref());
+    let covered = cli.uses_ordinary_inventory();
+    if covered {
+        match runner.bind_inventory_tools(current_dir, admitted_bin) {
+            Ok(Some(bound)) => {
+                return dispatch_workspace(
+                    cli,
+                    current_dir,
+                    client,
+                    &bound,
+                    now,
+                    stdout,
+                    stderr,
+                    authenticated_original_sources,
+                    admitted_bin.is_some(),
+                );
+            }
+            Ok(None) => {}
+            Err(reason)
+                if admitted_bin.is_none()
+                    && matches!(cli.command, Command::Inventory { enforce: false }) =>
+            {
+                let root = workspace::proved_static_root(current_dir).ok_or_else(|| {
+                    CommandError::ToolchainIntake(format!(
+                        "{reason}; rerun from an unambiguous workspace root"
+                    ))
+                })?;
+                lockfile_identity::check_execution_root(&root, runner)?;
+                return inventory::run_inventory::<R>(
+                    &root,
+                    loaders::ManifestSource::Checkout,
+                    inventory::InventoryGraphSource::Unavailable(reason),
+                    now,
+                    false,
+                    stdout,
+                );
+            }
+            Err(reason) => return Err(CommandError::ToolchainIntake(reason)),
+        }
+    }
+    dispatch_workspace(
+        cli,
+        current_dir,
+        client,
+        runner,
+        now,
+        stdout,
+        stderr,
+        authenticated_original_sources,
+        covered && admitted_bin.is_some(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_workspace<C: CratesIoClient + ?Sized, R: CommandRunner + ?Sized>(
+    cli: Cli,
+    current_dir: &Path,
+    client: &C,
+    runner: &R,
+    now: OffsetDateTime,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+    authenticated_original_sources: bool,
+    admitted_root: bool,
+) -> Result<ExitCode, CommandError> {
     let allow_manifest_degradation = matches!(&cli.command, Command::Audit { .. });
-    let workspace =
-        workspace::discover_workspace_root(current_dir, runner, allow_manifest_degradation)?;
+    let covered = cli.uses_ordinary_inventory();
+    let workspace = workspace::discover_workspace_root(current_dir, runner, allow_manifest_degradation)
+        .map_err(|error| match error {
+            CommandError::WorkspaceRootDiscovery { .. } | CommandError::WorkspaceRootOutput { .. } if covered =>
+                CommandError::ToolchainIntake("inventory workspace discovery failed; check workspace membership from the intended root".into()),
+            other => other,
+        })?;
+    if covered && !admitted_root && load_config(workspace.root())?.toolchain.require_admission {
+        return Err(CommandError::ToolchainIntake("discovered workspace requires admission; invoke the trusted binary with --repo at its governance root".into()));
+    }
+    if admitted_root && workspace.root() != current_dir {
+        return Err(CommandError::ToolchainIntake(
+            "Cargo workspace differs from the admitted governance root".into(),
+        ));
+    }
     if workspace.root() != current_dir {
         lockfile_identity::check_execution_root(workspace.root(), runner)?;
     }
@@ -459,7 +542,7 @@ where
         Command::Inventory { enforce } => inventory::run_inventory(
             current_dir,
             loaders::ManifestSource::Checkout,
-            runner,
+            inventory::InventoryGraphSource::Workspace(runner),
             now,
             enforce,
             stdout,

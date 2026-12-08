@@ -8,7 +8,7 @@ on:
         type: boolean
         default: true
       qualify-all-evaluators:
-        description: Exercise both native routes on every qualified Rust release
+        description: Exercise ordinary inventory, protected comparison and Cargo tools on every qualified Rust release
         type: boolean
         default: true
 
@@ -41,8 +41,10 @@ jobs:
           evaluator=$(sh scripts/provision-native-test-evaluator.sh "$RUNNER_TEMP/barbican-native-evaluator")
           printf 'BARBICAN_TEST_RUSTUP=%s\n' "$evaluator" >> "$GITHUB_ENV"
           sh scripts/test-native-test-evaluator.sh "$RUNNER_TEMP/barbican-native-evaluator/bottle.tar.gz"
-      - name: Install toolchain from rust-toolchain.toml
-        run: rustup toolchain install
+      - name: Install independently reviewed Rust 1.95.0
+        run: |
+          rustup toolchain install 1.95.0 --component rustfmt --component clippy
+          rustup default 1.95.0
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
         if: inputs.use-cache
       - name: Cache audit tools

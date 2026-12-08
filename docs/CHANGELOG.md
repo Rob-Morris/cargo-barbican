@@ -10,6 +10,7 @@ The repo version is currently the shared semver carried by
 
 | Version | Date | Summary |
 |---|---|---|
+| [v0.50.0](changelog/v0.50.0.md) | 2026-12-08 | Expand protected comparison and harden inventory probes |
 | [v0.49.1](changelog/v0.49.1.md) | 2026-12-08 | Rehearse and release on the same verification hosts |
 | [v0.49.0](changelog/v0.49.0.md) | 2026-12-08 | Qualify and discover native Rust evaluator versions |
 | [v0.48.0](changelog/v0.48.0.md) | 2026-12-05 | Add protected pre-build dependency comparison |

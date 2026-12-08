@@ -125,7 +125,7 @@ where
     let inventory_exit = inventory::run_inventory(
         current_dir,
         super::loaders::ManifestSource::Checkout,
-        runner,
+        inventory::InventoryGraphSource::Workspace(runner),
         now,
         true,
         stdout,
@@ -229,7 +229,7 @@ where
     let exit = inventory::run_inventory(
         current_dir,
         super::loaders::ManifestSource::Checkout,
-        runner,
+        inventory::InventoryGraphSource::Workspace(runner),
         now,
         true,
         stdout,

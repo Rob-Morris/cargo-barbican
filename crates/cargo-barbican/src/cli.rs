@@ -723,6 +723,17 @@ pub(crate) struct PolicyInitArgs {
 }
 
 impl Cli {
+    pub(crate) fn uses_ordinary_inventory(&self) -> bool {
+        matches!(
+            self.command,
+            Command::Inventory { .. }
+                | Command::Gatehouse {
+                    command: GatehouseCommand::PreRelease { .. }
+                        | GatehouseCommand::PolicyCheck { .. }
+                }
+        )
+    }
+
     pub(crate) fn policy_init_args(&self) -> Option<&PolicyInitArgs> {
         match &self.command {
             Command::SelfManagement {

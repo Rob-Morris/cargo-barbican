@@ -14,12 +14,25 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def main():
     rows = json.loads((ROOT / "crates/cargo-barbican/src/native_rust_evaluators.json").read_text())
+    subprocess.run(["sh", "scripts/check_vendored_source.sh"], cwd=ROOT, check=True)
+    build = subprocess.run(["cargo", "build", "--locked", "--bin", "cargo-barbican", "--message-format=json"],
+                           cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True)
+    executables = [Path(event["executable"]) for event in map(json.loads, build.stdout.splitlines())
+                   if event.get("reason") == "compiler-artifact" and event.get("executable")
+                   and event["target"]["name"] == "cargo-barbican" and "bin" in event["target"]["kind"]]
+    if len(executables) != 1:
+        raise SystemExit("build did not report exactly one cargo-barbican executable")
+    binary, = executables
     failures = []
     for row in rows:
         release = row["release"]
         host = f"{platform.system()} {platform.machine()}"
         with tempfile.TemporaryDirectory(prefix="barbican-evaluator-") as scratch:
-            prefix = Path(scratch).resolve() / "toolchain"
+            triple = {"Darwin arm64": "aarch64-apple-darwin", "Linux x86_64": "x86_64-unknown-linux-gnu"}[host]
+            slot = f"{release}-{triple}"
+            rustup_home = Path(scratch).resolve() / "rustup"
+            prefix = rustup_home / "toolchains" / slot
+            prefix.parent.mkdir(parents=True)
             print(f"Provisioning Rust {release} for {host}", flush=True)
             provision = subprocess.run(
                 ["sh", "scripts/provision-native-rust-evaluator.sh", release, prefix],
@@ -33,6 +46,7 @@ def main():
             environment = {**os.environ, "BARBICAN_TEST_EVALUATOR_RELEASE": release,
                            "BARBICAN_TEST_EVALUATOR_BIN": str(prefix / "bin")}
             for route, command in [
+                ("ordinary inventory", ["python3", "-B", "scripts/verify-inventory-probe.py", binary, rustup_home, slot, "--newly-provisioned"]),
                 ("comparison", ["python3", "-B", "scripts/verify-native-comparison.py"]),
                 ("Cargo tools", ["sh", "scripts/verify-cargo-tools.sh"]),
             ]:

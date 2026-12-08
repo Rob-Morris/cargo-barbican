@@ -26,3 +26,4 @@ mod exception_authoring;
 mod fixture_evaluator;
 mod git_dependency;
 mod ioc_exception;
+pub(crate) use ioc_exception::decode_exception;

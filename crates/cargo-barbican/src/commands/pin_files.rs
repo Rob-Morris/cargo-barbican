@@ -580,7 +580,7 @@ mod tests {
             Self(root)
         }
         fn prepared(&self) -> Prepared {
-            let inputs = Inputs::capture(&self.0, &RealCommandRunner).unwrap();
+            let inputs = Inputs::capture(&self.0, &RealCommandRunner::default()).unwrap();
             let context = PolicyInputs::load(&inputs).unwrap();
             let plan = barbican::plan_pin_refresh(
                 &context.policy,
@@ -785,7 +785,7 @@ mod tests {
                 .unwrap()
                 .replace("demo.md", &format!("{git_dir}/config"));
             fs::write(&policy_path, &policy).unwrap();
-            let inputs = Inputs::capture(&fixture.0, &RealCommandRunner).unwrap();
+            let inputs = Inputs::capture(&fixture.0, &RealCommandRunner::default()).unwrap();
             let context = PolicyInputs::load(&inputs).unwrap();
             let plan = barbican::plan_pin_refresh(
                 &context.policy,

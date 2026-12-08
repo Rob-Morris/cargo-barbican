@@ -10,6 +10,21 @@ separate from reviewing Cargo-installed applications such as `cargo-audit`.
 It does not prove that a compiler is harmless, reproduce its binaries from
 source, or establish application compatibility.
 
+## Ordinary inventory selection
+
+For ordinary inventory and the two Gatehouse inventory workflows, Barbican reads the operator's Rustup directory override or default from external settings. It checks the physical installed Cargo and compiler against the reviewed release, host and commit identities before workspace discovery. A repository pin and the inherited Cargo executable must agree with that selection. The first release targets native macOS ARM64 and GNU Linux x86-64. The pre-tag native matrix exercises ordinary inventory for each reviewed exact release. Older releases, beta/nightly and independently packaged non-Rustup pairs require separate qualification.
+
+For a reviewed and **already installed** exact release that differs from your default, run the following from the intended workspace. Substitute your reviewed release for the example.
+
+```sh
+rustup override set 1.95.0
+rustup override list
+rustup show active-toolchain
+cargo barbican inventory --enforce
+```
+
+A direct `cargo-barbican inventory` can use the same independent selection. For a new or unaccepted compiler, start the already trusted binary directly before running Cargo. When the repository requires admission, use its existing external stores and admitted installation, for example `cargo-barbican --repo "$PWD" --data-dir "$BARBICAN_DATA" --cache-dir "$BARBICAN_CACHE" inventory --enforce`. The admission check requires an unambiguous governance root and rejects a directory override at that root.
+
 ## The Workflow
 
 The steps have different jobs:
