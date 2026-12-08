@@ -6,14 +6,12 @@ review_record = "docs/dependency-reviews/2026-05-25-rust-bootstrap-inherited-cor
 
 [rust.families.direct]
 serde = "=1.0.228"
-serde_json = "=1.0.149"
 thiserror = "=2.0.18"
 toml = "=1.1.2"
 clap = "=4.6.1"
 
 [rust.families.resolved]
 serde = { version = "1.0.228", checksum_sha256 = "9a8e94ea7f378bd32cbbd37198a4a91436180c5bb472411e48b5ec2e2124ae9e" }
-serde_json = { version = "1.0.149", checksum_sha256 = "83fc039473c5595ace860d8c4fafa220ff474b3fc6bfdb4293327f1a37e94d86" }
 thiserror = { version = "2.0.18", checksum_sha256 = "4288b5bcbc7920c07a1149a35cf9590a2aa808e0bc1eafaade0b80947865fbc4" }
 toml = { version = "1.1.2+spec-1.1.0", checksum_sha256 = "81f3d15e84cbcd896376e6730314d59fb5a87f31e4b038454184435cd57defee" }
 clap = { version = "4.6.1", checksum_sha256 = "1ddb117e43bbf7dacf0a4190fef4d345b9bad68dfc649cb349e7d17d28428e51" }
@@ -25,6 +23,22 @@ clap_derive = { version = "4.6.1", checksum_sha256 = "f2ce8604710f6733aa641a2b37
 serde_derive = ["proc-macro"]
 thiserror-impl = ["proc-macro"]
 clap_derive = ["proc-macro"]
+
+[[rust.families]]
+name = "serde-json-advisory-remediation-2026-12-08"
+review_record = "docs/dependency-reviews/2026-12-08-serde-json-remediation.md"
+
+[rust.families.direct]
+serde_json = "=1.0.157"
+
+[rust.families.resolved]
+serde_json = { version = "1.0.157", checksum_sha256 = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc" }
+
+[rust.families.allowed_surfaces]
+serde_json = ["build-rs"]
+
+[rust.families.allowed_age_exceptions]
+serde_json = "1.0.157"
 
 [[rust.families]]
 name = "ureq-http-boundary-2026-05-25"

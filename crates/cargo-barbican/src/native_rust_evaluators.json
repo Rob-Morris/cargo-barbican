@@ -1,0 +1,32 @@
+[
+  {
+    "release": "1.95.0",
+    "cargo_commit": "f2d3ce0bd7f24a49f8f72d9000448f8838c4e850",
+    "rustc_commit": "59807616e1fa2540724bfbac14d7976d7e4a3860"
+  },
+  {
+    "release": "1.96.1",
+    "cargo_commit": "356927216a2d746168cf76e5e88cc3f4b58e029d",
+    "rustc_commit": "31fca3adb283cc9dfd56b49cdee9a96eb9c96ffd"
+  },
+  {
+    "release": "1.97.1",
+    "cargo_commit": "c980f4866141969fab6254a680546a277789d6f0",
+    "rustc_commit": "8bab26f4f68e0e26f0bb7960be334d5b520ea452"
+  },
+  {
+    "release": "1.98.1",
+    "cargo_commit": "797e8a9bca276c1c9f9f738d2a20f484fa4eea9d",
+    "rustc_commit": "48a229ceaefd4985c50990b14116b6d856af0985"
+  },
+  {
+    "release": "1.99.1",
+    "cargo_commit": "5f94df4789f005f9a352888e8355ffc645b7ed0e",
+    "rustc_commit": "58cf8f9c35b355199727627d07ae34a4e2846d67"
+  },
+  {
+    "release": "1.100.1",
+    "cargo_commit": "3acc79c0c841844675bc53a605922dbfc441e750",
+    "rustc_commit": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf"
+  }
+]

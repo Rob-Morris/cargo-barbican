@@ -164,9 +164,8 @@ struct Invocation {
     version: String,
     manifest: PathBuf,
     build_script: bool,
-    crate_name: String,
     output: PathBuf,
-    suffix: String,
+    artifact_stem: String,
     externs: Vec<String>,
 }
 
@@ -213,13 +212,17 @@ fn rustc_observations(directory: &Path) -> Vec<Invocation> {
                 version: fields[1].into(),
                 manifest: fields[2].into(),
                 build_script,
-                crate_name: crate_name.into(),
                 output: value("--out-dir").unwrap().into(),
-                suffix: fields
-                    .iter()
-                    .find_map(|arg| arg.strip_prefix("extra-filename="))
-                    .unwrap()
-                    .into(),
+                // rustc appends no suffix when Cargo omits -C extra-filename.
+                artifact_stem: format!(
+                    "lib{crate_name}{}",
+                    fields
+                        .iter()
+                        .find_map(|arg| arg
+                            .strip_prefix("extra-filename=")
+                            .or_else(|| arg.strip_prefix("-Cextra-filename=")))
+                        .unwrap_or("")
+                ),
                 externs: fields
                     .windows(2)
                     .filter(|pair| pair[0] == "--extern")
@@ -252,16 +255,21 @@ fn observed_edges(invocations: &[Invocation]) -> BTreeSet<Edge> {
                         .split_once('=')
                         .expect("non-sysroot extern must name an artifact");
                     let path = Path::new(path);
-                    let filename = path.file_name().unwrap().to_str().unwrap();
+                    assert!(path.is_file(), "missing observed extern artifact: {ext}");
+                    let stem = path.file_stem().unwrap().to_str().unwrap();
+                    let extension = path.extension().unwrap().to_str().unwrap();
                     let matches: Vec<_> = invocations
                         .iter()
                         .filter(|candidate| {
                             !candidate.build_script
                                 && path.parent() == Some(candidate.output.as_path())
-                                && filename.starts_with(&format!(
-                                    "lib{}{}.",
-                                    candidate.crate_name, candidate.suffix
-                                ))
+                                && stem == candidate.artifact_stem
+                                && match candidate.unit.context {
+                                    CompilationContext::HostProcMacro => {
+                                        extension == std::env::consts::DLL_EXTENSION
+                                    }
+                                    _ => matches!(extension, "rlib" | "rmeta"),
+                                }
                         })
                         .collect();
                     assert_eq!(
@@ -308,12 +316,7 @@ fn qualify(resolver: u8) {
     let root = stage.root.join("source");
     authored_fixture(&root, resolver);
     let host = process::native_host().expect("required native qualification cannot skip this host");
-    let toolchain = std::env::var_os("RUSTUP_HOME")
-        .map(PathBuf::from)
-        .unwrap_or(process::absolute_home().unwrap().join(".rustup"))
-        .join("toolchains")
-        .join(format!("1.95.0-{host}"))
-        .join("bin");
+    let toolchain = crate::tool_intake::fixture_evaluator::bin(&host);
     let budget = process::Budget::new(false).unwrap();
     let cargo = process::Executable::capture(&toolchain.join("cargo"), &budget).unwrap();
     let rustc = process::Executable::capture(&toolchain.join("rustc"), &budget).unwrap();
@@ -338,18 +341,14 @@ fn qualify(resolver: u8) {
             );
             String::from_utf8(output.stdout).unwrap()
         };
-    for (executable, version, commit) in [
-        (&cargo, "cargo", "f2d3ce0bd7f24a49f8f72d9000448f8838c4e850"),
-        (&rustc, "rustc", "59807616e1fa2540724bfbac14d7976d7e4a3860"),
-    ] {
-        let output = invoke(executable, &["-vV".into()], &environment);
-        assert!(output.starts_with(&format!("{version} 1.95.0 ")));
-        assert!(
-            output
-                .lines()
-                .any(|line| line == format!("commit-hash: {commit}"))
+    for (executable, program) in [(&cargo, "cargo"), (&rustc, "rustc")] {
+        let observed = invoke(executable, &["-vV".into()], &environment);
+        assert_eq!(
+            process::qualify_native_version(&observed, program, &host)
+                .unwrap()
+                .release,
+            crate::tool_intake::fixture_evaluator::release()
         );
-        assert!(output.lines().any(|line| line == format!("host: {host}")));
     }
     let manifest = root.join("app/Cargo.toml").to_str().unwrap().to_owned();
     invoke(

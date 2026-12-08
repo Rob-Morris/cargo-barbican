@@ -129,21 +129,52 @@ fn selection(
     Ok((snapshot, selection))
 }
 
+pub(super) struct PreparedAdmission {
+    id: RecordId,
+    binding: InstalledBinding,
+    pub review: frontend::StoredReview,
+    local: LocalAcceptance,
+}
+
+pub(super) fn prepare(ctx: &Context, id: RecordId) -> Result<PreparedAdmission> {
+    ctx.check_consumer_context()?;
+    let binding: InstalledBinding = ctx.stores.read(&id)?;
+    check::correspondence(ctx, &binding)?;
+    let review = frontend::load_review(ctx, &binding.review_id)?;
+    let (_, local, _) = acceptance::load(ctx, &review)?;
+    binding
+        .applicable(&review.subject, &local)
+        .map_err(|e| e.to_string())?;
+    Ok(PreparedAdmission {
+        id,
+        binding,
+        review,
+        local,
+    })
+}
+
+#[cfg(test)]
 pub(super) fn admission_check(
     ctx: &Context,
     id: &RecordId,
     args: &ToolAdmissionArgs,
 ) -> Result<Value> {
-    ctx.check_consumer_context()?;
+    check_prepared(ctx, args, prepare(ctx, id.clone())?)
+}
+
+pub(super) fn check_prepared(
+    ctx: &Context,
+    args: &ToolAdmissionArgs,
+    prepared: PreparedAdmission,
+) -> Result<Value> {
+    let PreparedAdmission {
+        id,
+        binding,
+        review: stored,
+        local,
+    } = prepared;
     let started = ctx.now;
-    let binding: InstalledBinding = ctx.stores.read(id)?;
-    check::correspondence(ctx, &binding)?;
-    let stored = frontend::load_review(ctx, &binding.review_id)?;
     collection::validate_current(ctx, &stored)?;
-    let (_, local, _) = acceptance::load(ctx, &stored)?;
-    binding
-        .applicable(&stored.subject, &local)
-        .map_err(|e| e.to_string())?;
     let (consumer_before, selected) = selection(ctx, &stored.subject, args)?;
     selected.validate().map_err(|e| e.to_string())?;
     let expected = binding

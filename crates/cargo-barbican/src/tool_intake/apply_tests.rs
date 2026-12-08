@@ -349,13 +349,7 @@ fn real_native_reviewed_two_bin_publication_matches_artifacts_and_survives_stage
     fs::write(source.join("b.rs"), PROGRAM).unwrap();
     let host =
         process::native_host().expect("native fixture requires a qualified host; no tests skipped");
-    let rustup_home = std::env::var_os("RUSTUP_HOME")
-        .map(PathBuf::from)
-        .unwrap_or(process::absolute_home().unwrap().join(".rustup"));
-    let compiler = rustup_home
-        .join("toolchains")
-        .join(format!("1.95.0-{host}"))
-        .join("bin");
+    let compiler = crate::tool_intake::fixture_evaluator::bin(&host);
     let budget = process::Budget::native(Arc::new(AtomicBool::new(false)));
     let cargo = process::Executable::capture(&compiler.join("cargo"), &budget)
         .expect("already trusted exact Cargo must be installed before tests");
@@ -368,7 +362,10 @@ fn real_native_reviewed_two_bin_publication_matches_artifacts_and_survives_stage
     assert!(
         String::from_utf8(cargo_version.stdout)
             .unwrap()
-            .starts_with("cargo 1.95.0 ")
+            .starts_with(&format!(
+                "cargo {} ",
+                crate::tool_intake::fixture_evaluator::release()
+            ))
     );
     let args: Vec<OsString> = vec![
         "install".into(),
@@ -522,8 +519,7 @@ mod lifecycle {
         fn new() -> Self {
             let stage = Stage::new().unwrap();
             let budget = process::Budget::new(false).unwrap();
-            let evaluator =
-                process::Evaluator::capture(None, None, &stage.root, &budget, true).unwrap();
+            let evaluator = crate::tool_intake::fixture_evaluator::capture(&stage.root, &budget);
             let stores = Stores::open(
                 &stage.root,
                 None,
@@ -777,6 +773,45 @@ mod lifecycle {
             Ok("1")
         );
         let mut journey = Journey::new();
+        let evaluator = journey.ctx.evaluator().unwrap();
+        let selected = evaluator.cargo.path.parent().unwrap();
+        let default = process::Evaluator::capture(
+            None,
+            None,
+            &journey.ctx.current,
+            &journey.ctx.budget,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            process::qualify_native_version(&default.cargo_version, "cargo", &default.host)
+                .unwrap()
+                .release,
+            "1.95.0"
+        );
+        let builder_bin = default.cargo.path.parent().unwrap();
+        let ordered = |first, second| {
+            super::super::consumer::trusted_cargo(
+                &std::env::join_paths([first, second]).unwrap(),
+                &evaluator.cargo.sha256,
+                journey.ctx.uid().unwrap(),
+                &journey.ctx.budget,
+            )
+        };
+        assert_eq!(
+            ordered(selected, builder_bin).unwrap().0,
+            evaluator.cargo.path
+        );
+        if default.cargo.sha256 != evaluator.cargo.sha256 {
+            assert!(ordered(builder_bin, selected).is_err());
+        }
+        eprintln!(
+            "Native Cargo tool evaluator {} {} Cargo {}, rustc {}",
+            crate::tool_intake::fixture_evaluator::release(),
+            evaluator.host,
+            evaluator.cargo.sha256,
+            evaluator.rustc.sha256
+        );
         let guard_root = journey.ctx.current.join("evaluator-collision-control");
         fs::create_dir_all(guard_root.join("bin")).unwrap();
         let original_cargo = journey.ctx.evaluator.as_ref().unwrap().cargo.clone();
@@ -866,6 +901,46 @@ mod lifecycle {
             admission::admission_check(&journey.ctx, &id, &admission).unwrap()["continuing_unchanged_context"],
             true
         );
+        // Re-enter through the CLI dispatcher with only the stored installation ID.
+        // This fresh context must recover the reviewed Cargo and rustc itself.
+        let mut dispatched = Vec::new();
+        let cli = crate::cli::Cli {
+            repo: None,
+            data_dir: Some(journey.ctx.current.join("data")),
+            cache_dir: Some(journey.ctx.current.join("cache")),
+            approved_barbican_pin: None,
+            command: crate::cli::Command::Tool {
+                command: crate::cli::ToolCommand::AdmissionCheck(ToolAdmissionArgs {
+                    installation_id: id.to_string(),
+                    bin: admission.bin.clone(),
+                    executable: admission.executable.clone(),
+                    lookup_path: false,
+                    cargo_subcommand: None,
+                    options: cached(),
+                }),
+            },
+        };
+        // End the fixture's store operation before the dispatcher starts its own.
+        drop(journey.ctx.stores);
+        let status = frontend::run(
+            &cli,
+            &journey.ctx.current,
+            barbican::OffsetDateTime::now_utc(),
+            &mut dispatched,
+            false,
+            crate::tool_intake::ProgressTarget::Disabled,
+        )
+        .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&dispatched).unwrap();
+        assert_eq!(status, std::process::ExitCode::SUCCESS, "{report}");
+        assert_eq!(report["status"], "consumer-admission", "{report}");
+        journey.ctx.stores = Stores::open(
+            &journey.ctx.current,
+            None,
+            cli.data_dir.as_deref(),
+            cli.cache_dir.as_deref(),
+        )
+        .unwrap();
         phases();
         let unchanged = installation::install(&journey.ctx, &review, &args).unwrap();
         let current = phases();

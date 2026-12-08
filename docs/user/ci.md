@@ -47,7 +47,7 @@ steps:
   - id: barbican
     uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
     with:
-      version: 0.48.0
+      version: 0.49.0
 ```
 
 Use the exact `steps.barbican.outputs.executable` for checker commands. Pin and
@@ -56,7 +56,7 @@ remains an explicit alternative. Use the already trusted stable Rust 1.95.0
 compiler:
 
 ```sh
-cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.48.0
+cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.49.0
 cargo install --locked cargo-deny@0.19.6 cargo-audit@0.22.1
 ```
 
@@ -122,6 +122,12 @@ Automatic required checks on the PR head and control of other workflows
 require separate platform integration.
 
 From a trusted workspace root, use the direct, independently verified binary.
+Run `toolchain evaluator-versions` with the exact verified checker selected
+for CI. If the generator is a different Barbican binary, check its
+eligibility too. The approved repository pin and provider's trusted Cargo,
+rustc and rustdoc must all select the same eligible release. The published
+Barbican v0.48.0 requires Rust 1.95.0 for comparison and has no version-list
+command.
 
 ```sh
 "$BARBICAN" self init --ci github --ci-comparison /reviewed/comparison.json
@@ -170,7 +176,7 @@ using only the provider's reviewed tool identities and source snapshots.
 | --- | --- |
 | `bin/cargo-barbican` | Install and independently verify the exact compare-capable checker. For a binary release, use the reviewed installer and its offline identity check. The controller checks the approved executable SHA-256 before launch. |
 | `bin/git` | Supply a reviewed native Git supporting `--no-replace-objects`, `--no-lazy-fetch` and literal object resolution. |
-| `rust/` | Supply the native Rust 1.95.0 distribution including physical Cargo, rustc and rustdoc binaries in `rust/bin` and matching sysroot libraries. |
+| `rust/` | Supply the native Rust distribution for the exact approved repository pin including physical Cargo, rustc and rustdoc binaries in `rust/bin` and matching sysroot libraries. |
 | `bin/cargo-deny`, optional `bin/cargo-audit` | Provision reviewed cargo-deny 0.19.6 and, when approved policy requires it, cargo-audit 0.22.1. |
 | `cargo-home/` | Supply a protected Cargo home with the required locked inputs and advisory databases, including the approved database revision and freshness. Frozen metadata and offline scanner evaluation refuse missing cache inputs. |
 | `data/`, `cache/` | Independent private IOC stores when IOC is enabled. The checker may create missing stores. Use the approved cache and source custody rules for the exact locked external sources. |
@@ -370,7 +376,7 @@ after a test-gate failure; consumers still need their own deployment review.
 ## Worked example
 
 ```yaml
-# Synced from cargo-barbican v0.48.0
+# Synced from cargo-barbican v0.49.0
 #
 # cargo-barbican CI enforcement gate.
 #
@@ -420,7 +426,7 @@ jobs:
         name: Set up the exact verified Barbican release
         uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
         with:
-          version: 0.48.0
+          version: 0.49.0
       - id: toolchain
         name: Install the pinned Rust toolchain
         # Reads rust-toolchain.toml; pin your toolchain there for reproducible gates.
@@ -586,7 +592,7 @@ jobs:
       - id: barbican
         uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
         with:
-          version: 0.48.0
+          version: 0.49.0
       - run: rustup toolchain install
       - run: cargo install --locked cargo-deny@0.19.6 cargo-audit@0.22.1
       - run: cargo fetch --locked
@@ -674,7 +680,7 @@ copy only to an absent destination:
 
 ```sh
 barbican_source=$(mktemp -d) &&
-git clone --depth 1 --branch v0.48.0 \
+git clone --depth 1 --branch v0.49.0 \
   https://github.com/Rob-Morris/cargo-barbican "$barbican_source/upstream" &&
 cat "$barbican_source/upstream/templates/hooks/pre-commit"
 ```

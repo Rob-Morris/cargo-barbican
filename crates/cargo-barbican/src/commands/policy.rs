@@ -53,7 +53,7 @@ const GITHUB_WORKFLOW_PATH: &str = ".github/workflows/barbican.yml";
 /// so the workflow's own `${{ ... }}` expressions pass through verbatim rather
 /// than colliding with Rust's format braces. Third-party actions are pinned by
 /// full commit SHA to match the repo's own dogfooded `ci.yml`.
-const GITHUB_CI_WORKFLOW: &str = r#"# Synced from cargo-barbican v0.48.0
+const GITHUB_CI_WORKFLOW: &str = r#"# Synced from cargo-barbican v0.49.0
 #
 # cargo-barbican CI enforcement gate.
 #
@@ -100,7 +100,7 @@ jobs:
         name: Set up the exact verified Barbican release
         uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
         with:
-          version: 0.48.0
+          version: 0.49.0
       - id: toolchain
         name: Install the pinned Rust toolchain
         # Reads rust-toolchain.toml; pin your toolchain there for reproducible gates.
@@ -411,7 +411,12 @@ test "$(command -v cargo-barbican)" = "$barbican_bin/cargo-barbican"
         } else {
             GITHUB_WORKFLOW_PATH
         });
-        let workflow = if !toolchain_ok {
+        let workflow = if !toolchain_ok && args.ci_comparison.is_some() {
+            Err(format!(
+                "requires an eligible exact {RUST_TOOLCHAIN_TOML} pin for protected comparison. {}",
+                crate::controlled_process::NATIVE_EVALUATOR_VERSIONS_HINT
+            ))
+        } else if !toolchain_ok {
             Err(format!("requires a valid exact {RUST_TOOLCHAIN_TOML} pin"))
         } else if barbican_pin.is_err() {
             Err("requires a valid Barbican release pin".into())
@@ -944,7 +949,7 @@ mod tests {
         );
         assert!(!GITHUB_CI_WORKFLOW.contains("cargo barbican inventory --enforce"));
         assert!(GITHUB_CI_WORKFLOW.contains("cargo install --locked"));
-        assert!(GITHUB_CI_WORKFLOW.contains("version: 0.48.0"));
+        assert!(GITHUB_CI_WORKFLOW.contains("version: 0.49.0"));
         assert!(
             GITHUB_CI_WORKFLOW
                 .contains("Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057")

@@ -31,7 +31,8 @@ with tempfile.TemporaryDirectory() as tmp:
         repo.mkdir()
         git(repo, "init", "--quiet")
         (repo / "source").write_text(name)
-        git(repo, "add", "source")
+        (repo / "rust-toolchain.toml").write_text("[toolchain]\nchannel='1.97.1'\n")
+        git(repo, "add", "source", "rust-toolchain.toml")
         git(repo, "commit", "--quiet", "-m", "fixture")
     candidate = root / "candidate"
     base = git(candidate, "rev-parse", "HEAD")
@@ -57,7 +58,7 @@ with tempfile.TemporaryDirectory() as tmp:
     digest = hashlib.sha256(checker.read_bytes()).hexdigest()
     for mode in ("ioc_on", "ioc_off", "mutable_ref", "absent_base", "mismatch_head",
                  "wrong_policy", "tampered_binary", "native_failure", "rejected",
-                 "bad_schema", "wrong_base", "wrong_checker", "skipped_ioc",
+                 "wrong_evaluator", "wrong_pin", "bad_schema", "wrong_base", "wrong_checker", "skipped_ioc",
                  "unavailable_ioc", "malformed", "dirty", "signal"):
         scratch = root / mode
         scratch.mkdir()
@@ -82,7 +83,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "checker": {"sha256": "f" * 64 if mode == "wrong_checker" else digest, "version": "1.2.3"},
             "candidate": {"lock_sha256": digest, "manifests_sha256": digest},
             "policy": {"source": "external_policy_directory", "sha256": digest},
-            "evaluator": dict(host="x86_64-unknown-linux-gnu", version="1.95.0", **dict.fromkeys(
+            "evaluator": dict(host="x86_64-unknown-linux-gnu", version="1.95.0" if mode == "wrong_evaluator" else "1.97.1", **dict.fromkeys(
                 ("cargo_sha256", "rustc_sha256", "rustdoc_sha256", "cargo_deny_sha256"), digest)),
             "coverage": {"ioc_requested": ioc, "execution_authorized": False, "build": "not_performed"},
             "stages": [{"id": key, "status": val} for key, val in stages.items()],
@@ -94,13 +95,20 @@ with tempfile.TemporaryDirectory() as tmp:
         if mode in replacements:
             key, value = replacements[mode]
             env[key] = value
+        if mode == "wrong_pin":
+            policy = root / "approved"
+            (policy / "rust-toolchain.toml").write_text("[toolchain]\nchannel='1.95.0'\n")
+            git(policy, "commit", "--quiet", "-am", "different approved pin")
+            env["APPROVED_SHA"] = git(policy, "rev-parse", "HEAD")
         script = step("controller") if mode == "mutable_ref" else step("comparison")
         result = subprocess.run(["/bin/bash", "-eo", "pipefail", "-c", script], cwd=root,
                                 env=env, capture_output=True, timeout=15)
+        if mode == "wrong_pin":
+            git(policy, "checkout", "--quiet", approved)
         passed = mode in ("ioc_on", "ioc_off")
         assert (result.returncode == 0) == passed, (mode, result.returncode, result.stderr)
         assert (scratch / "summary").exists() == passed, mode
-        assert (scratch / "argv").exists() == (mode not in replacements), mode
+        assert (scratch / "argv").exists() == (mode not in replacements and mode != "wrong_pin"), mode
         if (scratch / "argv").exists():
             args = (scratch / "argv").read_text().splitlines()
             assert ("--ioc" in args) == ioc and "compare" in args, mode

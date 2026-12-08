@@ -67,6 +67,12 @@ pub(crate) fn run(
     let Command::Toolchain { command } = &cli.command else {
         return Err("not a toolchain intake command".into());
     };
+    if matches!(command, ToolchainCommand::EvaluatorVersions) {
+        for version in crate::controlled_process::native_evaluator_versions() {
+            writeln!(stdout, "{version}").map_err(|error| error.to_string())?;
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     let now = now.unix_timestamp();
     if let ToolchainCommand::Trust { command, format } = command {
         let stores = Stores::open(

@@ -91,9 +91,9 @@ pub use manifest::{
     classify_workspace_manifest_membership, parse_manifest_dependencies,
     parse_manifest_direct_requirements, parse_manifest_package_identity,
     parse_manifest_patched_crate_names, parse_workspace_dependency_requirements,
-    parse_workspace_member_glob_roots, parse_workspace_member_manifest_paths,
-    parse_workspace_package_version, parse_workspace_root_directive,
-    resolve_workspace_requirements,
+    parse_workspace_excluded_manifest_paths, parse_workspace_member_glob_roots,
+    parse_workspace_member_manifest_paths, parse_workspace_package_version,
+    parse_workspace_root_directive, resolve_workspace_requirements,
 };
 pub use metadata::{
     CargoMetadata, CargoMetadataError, MetadataDependencyPath, MetadataDirectDependency,

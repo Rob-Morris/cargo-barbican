@@ -135,6 +135,7 @@ fn compare(
     let evaluation = Evaluation::capture(
         &root,
         &candidate,
+        policy.release,
         &args.toolchain_bin,
         &args.cargo_home,
         &args.cargo_deny,

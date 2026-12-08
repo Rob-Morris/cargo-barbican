@@ -53,12 +53,21 @@ if [ "${BARBICAN_TEST_REQUIRE_IOC:-0}" = 1 ]; then set -- "$@" --ioc; fi
   --cargo-deny "$deny" --cargo-audit "$audit" "$@" > "$report" || status=$?
 cat "$report"
 test "$status" = 0 || exit "$status"
-"$python" - "$report" "$baseline" "$asset" "${BARBICAN_TEST_REQUIRE_IOC:-0}" <<'PY'
+"$python" - "$report" "$baseline" "$asset" "${BARBICAN_TEST_REQUIRE_IOC:-0}" "$release" "$host" "$toolchain" <<'PY'
 import json
 import sys
+import hashlib
+from pathlib import Path
 with open(sys.argv[1], encoding="utf-8") as stream:
     report = json.load(stream)
 ioc = sys.argv[4] == "1"
+evaluator = report["evaluator"]
+if evaluator["version"] != sys.argv[5] or evaluator["host"] != sys.argv[6]:
+    raise SystemExit("comparison evaluator release or host differs from selected fixture")
+for name in ("cargo", "rustc", "rustdoc"):
+    binary = Path(sys.argv[7]) / name
+    if evaluator[name + "_sha256"] != hashlib.sha256(binary.read_bytes()).hexdigest():
+        raise SystemExit(f"comparison evaluator digest differs for {name}")
 required = dict.fromkeys("root baseline policy evaluator metadata age inventory audit assess pins custody".split(), "passed")
 required.update(ioc="passed" if ioc else "skipped", verify="skipped")
 stages = report["stages"]
@@ -114,7 +123,7 @@ checksum = "{CRATES[version]}"
 """, encoding="utf-8")
 
 
-def write_fixture(root, label, minimum_days, git, env):
+def write_fixture(root, label, minimum_days, git, env, release):
     workspace = root / label
     approved = root / f"{label}-approved"
     (workspace / "src").mkdir(parents=True)
@@ -136,7 +145,7 @@ itoa = "^1.0.17"
     policy_files = {
         "barbican.toml": f"[release_age]\nminimum_days = {minimum_days}\n\n{POLICY}",
         "deny.toml": DENY,
-        "rust-toolchain.toml": '[toolchain]\nchannel = "1.95.0"\nprofile = "minimal"\n',
+        "rust-toolchain.toml": f'[toolchain]\nchannel = "{release}"\nprofile = "minimal"\n',
         ".cargo/config.toml": '[env]\nMACOSX_DEPLOYMENT_TARGET = { value = "11.0", force = false }\n',
     }
     (approved / ".cargo").mkdir()
@@ -192,12 +201,34 @@ def run_fixture_adapter(adapter, workspace, base, environment, expected_outcome,
     return {item["id"]: item["status"] for item in report["stages"]}
 
 
-def check_unsupported_configuration(adapter, workspace, base, environment):
+def check_unsupported_registry(adapter, workspace, base, environment):
+    cases = [
+        ("Cargo.lock", b"registry+https://github.com/rust-lang/crates.io-index",
+         b"registry+https://alternate.invalid/index"),
+        ("Cargo.toml", b'itoa = "^1.0.17"',
+         b'itoa = { version = "^1.0.17", registry = "alternate" }'),
+    ]
+    for filename, supported, unsupported in cases:
+        path = workspace / filename
+        original = path.read_bytes()
+        if original.count(supported) != 1:
+            raise SystemExit(f"missing or ambiguous supported source in fixture {filename}")
+        try:
+            path.write_bytes(original.replace(supported, unsupported))
+            stages = run_fixture_adapter(adapter, workspace, base, environment, "unavailable")
+            if (stages.get("root") != "unavailable" or stages.get("evaluator") != "skipped"
+                    or stages.get("metadata") != "skipped" or (workspace / "build-ran").exists()):
+                raise SystemExit(f"unsupported {filename} registry reached the evaluator or build")
+        finally:
+            path.write_bytes(original)
+
+
+def check_unsupported_configuration(adapter, workspace, base, environment, configuration):
     configs = [root / ".cargo/config.toml" for root in (workspace, workspace.parent / f"{workspace.name}-approved")]
     original = [path.read_bytes() for path in configs]
     try:
         for path in configs:
-            path.write_text("[net]\noffline = true\n", encoding="utf-8")
+            path.write_text(configuration, encoding="utf-8")
         statuses = run_fixture_adapter(adapter, workspace, base, environment, "unavailable")
         if statuses.get("evaluator") != "unavailable" or statuses.get("metadata") != "skipped":
             raise SystemExit("unsupported Cargo configuration must stop before metadata")
@@ -220,6 +251,20 @@ def check_policy_mismatch(adapter, workspace, base, environment):
             raise SystemExit("policy mismatch reached build")
     finally:
         review.write_bytes(original)
+
+
+def check_unqualified_pin(adapter, workspace, base, environment):
+    result = subprocess.run([adapter, workspace, base], cwd=adapter.parent, text=True,
+                            capture_output=True, check=False, env=environment, timeout=600)
+    report = json.loads(result.stdout)
+    stages = {item["id"]: item for item in report["stages"]}
+    if (result.returncode != 1 or report["outcome"] != "unavailable"
+            or stages["policy"]["reason"] != "toolchain_pin_unqualified"
+            or stages["evaluator"]["status"] != "skipped"
+            or "toolchain evaluator-versions" not in result.stderr
+            or "1.97.0" not in result.stderr
+            or (workspace / "build-ran").exists()):
+        raise SystemExit(f"unqualified pin did not refuse with discovery guidance: {result.stderr}\n{result.stdout}")
 
 
 def check_unavailable_ioc(adapter, workspace, base, environment):
@@ -271,6 +316,26 @@ def main():
     if brand != "cargo-barbican":
         raise SystemExit("unexpected checker version banner")
 
+    release = os.environ.get("BARBICAN_TEST_EVALUATOR_RELEASE", "1.95.0")
+    rows = json.loads((ROOT / "crates/cargo-barbican/src/native_rust_evaluators.json").read_text())
+    row = next((row for row in rows if row["release"] == release), None)
+    if row is None:
+        raise SystemExit(f"unlisted fixture evaluator {release}")
+    selected = os.environ.get("BARBICAN_TEST_EVALUATOR_BIN")
+    if selected:
+        toolchain = Path(selected)
+        if not toolchain.is_absolute():
+            raise SystemExit("fixture evaluator bin directory must be absolute")
+    else:
+        toolchain = Path(run(["rustup", "which", "--toolchain", release, "cargo"],
+                             ROOT, capture=True).strip()).parent
+    cargo = toolchain / "cargo"
+    for name in ("cargo", "rustc", "rustdoc"):
+        observed = run([toolchain / name, "-vV"], ROOT, capture=True)
+        commit = row["cargo_commit" if name == "cargo" else "rustc_commit"]
+        if not {f"release: {release}", f"host: {host}", f"commit-hash: {commit}"} <= set(observed.splitlines()):
+            raise SystemExit(f"unexpected {name} identity: {observed}")
+        print(observed, flush=True)
     with tempfile.TemporaryDirectory(prefix="barbican-native-compare-") as scratch:
         root = Path(scratch).resolve()
         home, cargo_home = root / "home", root / "cargo-home"
@@ -283,8 +348,9 @@ def main():
             "GIT_AUTHOR_NAME": "Comparison Fixture", "GIT_COMMITTER_NAME": "Comparison Fixture",
             "GIT_AUTHOR_EMAIL": "fixture@example.invalid", "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
         }
-        allowed, allowed_base = write_fixture(root, "allowed", 0, git, env)
-        young, young_base = write_fixture(root, "young", 99_999, git, env)
+        allowed, allowed_base = write_fixture(root, "allowed", 0, git, env, release)
+        young, young_base = write_fixture(root, "young", 99_999, git, env, release)
+        unqualified, unqualified_base = write_fixture(root, "unqualified", 0, git, env, "1.97.0")
         run([cargo, "fetch", "--locked", "--manifest-path", allowed / "Cargo.toml"], root, env)
         run([deny, "--manifest-path", allowed / "Cargo.toml", "fetch", "db"], root, env)
         run([audit, "audit", "--file", allowed / "Cargo.lock", "--db", cargo_home / "advisory-db"], root, env)
@@ -294,13 +360,19 @@ def main():
         adapter.chmod(0o700)
         variables = {"installer": ROOT / "scripts/install-barbican.sh", "git": git,
                      "toolchain": toolchain, "cargo_home": cargo_home, "deny": deny,
-                     "audit": audit, "python": sys.executable, **identities}
+                     "audit": audit, "python": sys.executable, "host": host, "release": release, **identities}
         (root / "setup").write_text("".join(f"{name}={shlex.quote(str(value))}\n"
                                             for name, value in variables.items()), encoding="utf-8")
         adapter_environment = {**env, "BARBICAN_TEST_INSTALL_DIR": str(install),
                                "BARBICAN_TEST_EXPECTED_VERSION": version}
+        check_unsupported_registry(adapter, allowed, allowed_base, adapter_environment)
         check_policy_mismatch(adapter, allowed, allowed_base, adapter_environment)
-        check_unsupported_configuration(adapter, allowed, allowed_base, adapter_environment)
+        check_unqualified_pin(adapter, unqualified, unqualified_base, adapter_environment)
+        check_unsupported_configuration(adapter, allowed, allowed_base, adapter_environment,
+                                        "[net]\noffline = true\n")
+        if release.startswith("1.100."):
+            check_unsupported_configuration(adapter, allowed, allowed_base, adapter_environment,
+                                            '[registry]\nglobal-min-publish-age = "7 days"\n')
         check_unavailable_ioc(adapter, allowed, allowed_base, adapter_environment)
         run([sys.executable, "-B", ROOT / "scripts/verify-comparison-consumer.py", "--adapter", adapter,
              "--install-dir", install, "--version", version, "--check-cancellation",
@@ -309,7 +381,7 @@ def main():
         stages = run_fixture_adapter(adapter, allowed, allowed_base, adapter_environment, "passed", ioc=True)
         if stages.get("ioc") != "passed":
             raise SystemExit("explicit IOC must pass on the clean exact-source fixture")
-    print(f"Native comparison qualification: PASS ({host})")
+    print(f"Native comparison qualification: PASS ({release} {host})")
 
 
 if __name__ == "__main__":

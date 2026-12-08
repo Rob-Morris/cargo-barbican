@@ -22,5 +22,7 @@ mod source;
 #[cfg(test)]
 mod apply_tests;
 mod exception_authoring;
+#[cfg(test)]
+mod fixture_evaluator;
 mod git_dependency;
 mod ioc_exception;

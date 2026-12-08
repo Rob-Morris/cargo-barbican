@@ -332,6 +332,7 @@ pub(super) struct Evaluation<'a> {
     deny: Executable,
     audit: Option<Executable>,
     host: String,
+    release: &'static str,
     environment: Environment,
     metadata: OnceCell<String>,
     scanner_graph: OnceCell<Value>,
@@ -343,6 +344,7 @@ impl<'a> Evaluation<'a> {
     pub(super) fn capture(
         repo: &Path,
         candidate: &'a Inputs,
+        release: &'static str,
         toolchain_bin: &Path,
         cargo_home: &Path,
         cargo_deny: &Path,
@@ -417,7 +419,16 @@ impl<'a> Evaluation<'a> {
         }
         for (executable, name) in [(&cargo, "cargo"), (&rustc, "rustc"), (&rustdoc, "rustdoc")] {
             let observed = evaluator_version(executable, &["-vV"], &scratch, &environment, budget)?;
-            qualify_native_version(&observed, name, &host)?;
+            let required = || {
+                format!(
+                    "physical {name} must match approved Rust {release} for {host}. Supply its trusted toolchain directory with --toolchain-bin."
+                )
+            };
+            let actual = qualify_native_version(&observed, name, &host)
+                .map_err(|detail| format!("{} {detail}", required()))?;
+            if actual.release != release {
+                return Err(format!("{} Found Rust {}.", required(), actual.release));
+            }
         }
         for (executable, expected) in [
             Some((&deny, "cargo-deny 0.19.6")),
@@ -447,6 +458,7 @@ impl<'a> Evaluation<'a> {
             deny,
             audit,
             host,
+            release,
             environment,
             metadata: OnceCell::new(),
             scanner_graph: OnceCell::new(),
@@ -454,8 +466,8 @@ impl<'a> Evaluation<'a> {
         })
     }
 
-    fn check_environment(&self) -> Result<()> {
-        self.budget.check()?;
+    fn check_dispatch_inputs(&self) -> Result<()> {
+        self.candidate.recheck_bytes(&self.repo, self.budget)?;
         if check_configuration(&self.repo, &self.cargo_home)?
             != self
                 .environment
@@ -467,7 +479,7 @@ impl<'a> Evaluation<'a> {
     }
 
     pub(super) fn recheck(&self) -> Result<()> {
-        self.check_environment()?;
+        self.check_dispatch_inputs()?;
         for executable in [&self.cargo, &self.rustc, &self.rustdoc, &self.deny]
             .into_iter()
             .chain(self.audit.iter())
@@ -482,7 +494,7 @@ impl<'a> Evaluation<'a> {
     }
 
     pub(super) fn identity(&self) -> Value {
-        json!({"host":self.host,"version":"1.95.0","cargo_sha256":self.cargo.sha256,
+        json!({"host":self.host,"version":self.release,"cargo_sha256":self.cargo.sha256,
             "rustc_sha256":self.rustc.sha256,"rustdoc_sha256":self.rustdoc.sha256,"cargo_deny_version":"0.19.6",
             "cargo_deny_sha256":self.deny.sha256,"cargo_audit_sha256":self.audit.as_ref().map(|a| &a.sha256),
             "cargo_audit_version":self.audit.as_ref().map(|_| "0.22.1")})
@@ -497,7 +509,7 @@ impl<'a> Evaluation<'a> {
     }
 
     fn metadata_for(&self, scope: &[String]) -> Result<String> {
-        self.check_environment()?;
+        self.check_dispatch_inputs()?;
         self.rustc.recheck(self.budget)?;
         let mut args: Vec<OsString> = [
             "metadata",
@@ -594,7 +606,7 @@ impl Evaluation<'_> {
         args.extend(checks.iter().map(|c| c.as_str().into()));
         // cargo-deny 0.19.6 launches an unconditional frozen Cargo fetch even
         // when its graph comes from --metadata-path.
-        self.check_environment()?;
+        self.check_dispatch_inputs()?;
         self.cargo.recheck(self.budget)?;
         self.rustc.recheck(self.budget)?;
         let output = scanner_output(process::run(
@@ -655,7 +667,7 @@ impl CommandRunner for Evaluation<'_> {
         self.deny_check(cwd, config, checks).map_err(runner_error)
     }
     fn cargo_audit_json(&self, _cwd: &Path, lock: &Path) -> RunnerResult<CommandOutput> {
-        self.check_environment().map_err(runner_error)?;
+        self.check_dispatch_inputs().map_err(runner_error)?;
         if lock != self.repo.join("Cargo.lock") {
             return Err(runner_error(
                 "cargo-audit lockfile must be the selected workspace lockfile",
@@ -887,6 +899,7 @@ mod tests {
         let failure = Evaluation::capture(
             &repo,
             &candidate,
+            "1.95.0",
             &bin,
             &home,
             &root.join("missing-deny"),

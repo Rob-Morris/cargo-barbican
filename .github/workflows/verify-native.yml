@@ -1,0 +1,62 @@
+name: Verify native Barbican workflows
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Versions accepted by docs/dependency-reviews/.
+  CARGO_AUDIT_VERSION: 0.22.1
+  CARGO_DENY_VERSION: 0.19.6
+
+jobs:
+  verify:
+    name: verify (dogfooded gate, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Check maintained vendored source before Cargo execution
+        run: sh scripts/check_vendored_source.sh
+      - name: Provision the reviewed native fixture evaluator
+        if: runner.os == 'macOS'
+        run: |
+          evaluator=$(sh scripts/provision-native-test-evaluator.sh "$RUNNER_TEMP/barbican-native-evaluator")
+          printf 'BARBICAN_TEST_RUSTUP=%s\n' "$evaluator" >> "$GITHUB_ENV"
+          sh scripts/test-native-test-evaluator.sh "$RUNNER_TEMP/barbican-native-evaluator/bottle.tar.gz"
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      - name: Cache audit tools
+        id: tool-cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cargo-tools
+          key: cargo-tools-${{ runner.os }}-audit-${{ env.CARGO_AUDIT_VERSION }}-deny-${{ env.CARGO_DENY_VERSION }}
+      - name: Install cargo-audit and cargo-deny
+        if: steps.tool-cache.outputs.cache-hit != 'true'
+        run: >
+          cargo install --locked --root ~/.cargo-tools
+          cargo-audit@${{ env.CARGO_AUDIT_VERSION }}
+          cargo-deny@${{ env.CARGO_DENY_VERSION }}
+      - name: Add audit tools to PATH
+        run: echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
+      - name: Fetch dependencies for every target platform
+        # The gate resolves frozen cross-platform cargo metadata, which needs
+        # every platform's crates in the local cache — including ones a build
+        # on this runner never downloads (e.g. Windows-only crates). Plain
+        # `cargo fetch` with no --target populates them all.
+        run: cargo fetch --locked
+      - run: sh scripts/verify.sh
+      - name: Required real-scanner adoption journey
+        run: sh scripts/verify-adoption.sh
+      - name: Qualify native Rust evaluators on this host
+        run: python3 -B scripts/verify-native-rust-matrix.py

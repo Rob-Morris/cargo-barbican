@@ -476,6 +476,11 @@ pub(crate) struct ToolAdmissionArgs {
 #[derive(Debug, Subcommand)]
 pub(crate) enum ToolchainCommand {
     #[command(
+        about = "List eligible exact Rust versions for protected comparison and reviewed Cargo tools",
+        long_about = "Prints one exact Rust version per line in ascending version order. The list comes from this Barbican binary and covers protected comparison and reviewed Cargo tools on macOS ARM64 and Linux x86-64. Runs without a workspace, network or Rust toolchain. For this read-only query, invoke cargo-barbican directly."
+    )]
+    EvaluatorVersions,
+    #[command(
         about = "Collect authenticated exact-stable distribution and scoped source evidence without candidate execution"
     )]
     Review {
@@ -586,7 +591,8 @@ pub(crate) enum ToolchainCommand {
 #[derive(Debug, Subcommand)]
 pub(crate) enum GatehouseCommand {
     #[command(
-        about = "Compare a resolved candidate against an exact commit using protected policy and installed tools, without building or testing"
+        about = "Compare a resolved candidate against an exact commit using protected policy and installed tools, without building or testing",
+        after_help = "Run the verified Barbican binary with 'toolchain evaluator-versions' to list exact Rust versions eligible for protected comparison."
     )]
     Compare(CompareArgs),
     #[command(
@@ -969,7 +975,7 @@ pub(crate) struct CompareArgs {
     /// Absolute directory containing the independently approved policy and review records
     #[arg(long)]
     pub policy_dir: PathBuf,
-    /// Absolute bin directory of the physical, preinstalled 1.95.0 toolchain
+    /// Absolute bin directory of the physical, preinstalled toolchain matching the approved exact pin
     #[arg(long)]
     pub toolchain_bin: PathBuf,
     /// Absolute protected Cargo home with the dependencies already cached

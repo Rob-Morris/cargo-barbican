@@ -1,6 +1,6 @@
 # cargo-barbican
 
-[![CI](https://github.com/Rob-Morris/cargo-barbican/actions/workflows/ci.yml/badge.svg)](https://github.com/Rob-Morris/cargo-barbican/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.48.0-blue)](docs/CHANGELOG.md) [![Docs](https://img.shields.io/badge/docs-repo-brightgreen.svg)](docs/README.md) [![Rust](https://img.shields.io/badge/Rust-1.95.0-fc8d62?logo=rust&logoColor=white)](https://blog.rust-lang.org/2026/04/16/Rust-1.95.0/) [![Install](https://img.shields.io/badge/install-verified%20binary-B7410E?logo=rust&logoColor=white)](docs/user/integration.md)
+[![CI](https://github.com/Rob-Morris/cargo-barbican/actions/workflows/ci.yml/badge.svg)](https://github.com/Rob-Morris/cargo-barbican/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.49.0-blue)](docs/CHANGELOG.md) [![Docs](https://img.shields.io/badge/docs-repo-brightgreen.svg)](docs/README.md) [![Rust](https://img.shields.io/badge/Rust-1.95.0-fc8d62?logo=rust&logoColor=white)](https://blog.rust-lang.org/2026/04/16/Rust-1.95.0/) [![Install](https://img.shields.io/badge/install-verified%20binary-B7410E?logo=rust&logoColor=white)](docs/user/integration.md)
 
 `cargo barbican` is a Cargo subcommand that makes it easier for Rust projects to
 manage dependency risk and defend against supply-chain attacks. It gives a Rust
@@ -92,10 +92,13 @@ support macOS15+ ARM64 and GNU Linux x86-64 glibc2.35+ with libgcc_s.so.1;
 other architectures and musl/Alpine are not included. These checker runtime
 floors do not expand the feature-specific native evaluator qualifications below.
 
-**Cargo-tool review/install has an exact evaluator boundary:** native Cargo and
-rustc 1.95.0 on macOS ARM64 or Linux x86-64, with the reviewed scanner versions.
-Unsupported evaluator/host/source/graph cases refuse; cross compilation is not
-included. See [reviewed Cargo tools](docs/user/cargo-tools.md).
+**Protected comparison and reviewed Cargo tools** use exact qualified native
+evaluators on macOS ARM64 and Linux x86-64. Run
+`cargo-barbican toolchain evaluator-versions` with the verified checker to
+list eligible Rust versions. Cargo tools default to Rust 1.95.0. See the
+[comparison guide](docs/user/comparison.md) and
+[reviewed Cargo tools](docs/user/cargo-tools.md) for trusted tool and scanner
+requirements.
 
 **Rust toolchain installation/adoption has narrower support:** native macOS
 ARM64 only, using exact qualified official Rustup 1.29.3 or existing reviewed
@@ -120,7 +123,7 @@ gh api --hostname github.com -H 'Accept: application/vnd.github.raw+json' \
   'repos/Rob-Morris/cargo-barbican/contents/scripts/install-barbican.sh?ref=383f8442e2e8e22c95c6a43094680f5dd13d9057' \
   > "$bootstrap/install-barbican.sh"
 # Review the downloaded pinned source before continuing.
-version=0.48.0
+version=0.49.0
 mkdir -p "$HOME/.local/barbican"
 sh "$bootstrap/install-barbican.sh" --version "$version" --install-dir "$HOME/.local/barbican/$version"
 "$HOME/.local/barbican/$version/bin/cargo-barbican" --version
@@ -146,7 +149,7 @@ steps:
   - uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057
     id: barbican
     with:
-      version: 0.48.0
+      version: 0.49.0
 ```
 
 Use `steps.barbican.outputs.executable` for checker commands. The action also
@@ -160,7 +163,7 @@ Source compilation is an explicit option. Use already trusted stable Rust
 an unaccepted repository compiler:
 
 ```sh
-cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.48.0
+cargo +1.95.0 install --locked --git https://github.com/Rob-Morris/cargo-barbican --tag v0.49.0
 ```
 
 Neither route bootstraps trust in its own verifier/compiler. Keep exact pins;

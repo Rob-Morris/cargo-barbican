@@ -1,4 +1,4 @@
-# Synced from cargo-barbican v0.48.0
+# Synced from cargo-barbican v0.49.0
 # Dispatch from an independently approved, immutable protected tag.
 # Each run records evidence on that controller ref. The consumer owns build approval.
 name: Barbican protected comparison
@@ -136,6 +136,12 @@ jobs:
             [[ "${observed%% *}" == "$CHECKER_SHA256" ]] || refuse "Checker bytes differ from the independently approved digest."
           }
           custody
+          python3 -I - "$approved/rust-toolchain.toml" <<'PYTHON'
+          import pathlib, sys, tomllib
+          pin = pathlib.Path(sys.argv[1])
+          if pin.is_symlink() or tomllib.loads(pin.read_text())["toolchain"]["channel"] != "@@RUST_RELEASE@@":
+              sys.exit("Approved policy Rust channel differs from the controller's expected evaluator.")
+          PYTHON
           options=(--format json)
           if [[ -f "$BARBICAN_SETUP/bin/cargo-audit" ]]; then
             options+=(--cargo-audit "$BARBICAN_SETUP/bin/cargo-audit")
@@ -163,7 +169,7 @@ jobs:
               and report["baseline"]["requested_commit"] == report["baseline"]["commit"] == env["BASE_SHA"]
               and report["checker"]["sha256"] == env["CHECKER_SHA256"]
               and report["checker"]["version"] == env["CHECKER_VERSION"]
-              and report["evaluator"]["host"] == "@@HOST@@" and report["evaluator"]["version"] == "1.95.0"
+              and report["evaluator"]["host"] == "@@HOST@@" and report["evaluator"]["version"] == "@@RUST_RELEASE@@"
               and all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in (
                   report["candidate"]["lock_sha256"], report["candidate"]["manifests_sha256"],
                   report["policy"]["sha256"], report["evaluator"]["cargo_sha256"],

@@ -90,6 +90,29 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn evaluator_versions_lists_the_embedded_table_without_repo_or_tools() {
+    let fixture = Fixture::new();
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../src/native_rust_evaluators.json")).unwrap();
+    let expected: String = rows
+        .iter()
+        .map(|row| format!("{}\n", row["release"].as_str().unwrap()))
+        .collect();
+    for pin in [None, Some("[toolchain]\nchannel='1.97.0'\n")] {
+        if let Some(pin) = pin {
+            fs::write(fixture.root.join("rust-toolchain.toml"), pin).unwrap();
+        }
+        let result = fixture.run(&fixture.root, &["toolchain", "evaluator-versions"]);
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(result.stdout, expected.as_bytes());
+        assert!(result.stderr.is_empty(), "{result:?}");
+    }
+    fixture.no_candidate();
+    assert!(!fixture.root.join("data").exists());
+    assert!(!fixture.root.join("cache").exists());
+}
+
+#[test]
 fn direct_help_and_trust_show_need_neither_cargo_nor_workspace_nor_crates_client() {
     let fixture = Fixture::new();
     let help = fixture.run(&fixture.root, &["toolchain", "review", "--help"]);

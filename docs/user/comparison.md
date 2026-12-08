@@ -10,6 +10,20 @@ with explicit checker, provider, policy and IOC selection. [GitHub setup](ci.md#
 
 ## Prepare the inputs
 
+From a trusted launcher, list the exact Rust versions eligible for comparison
+with the checker you plan to run:
+
+```sh
+cargo-barbican toolchain evaluator-versions
+```
+
+The command prints one version per line and works without a Rust installation
+or workspace. Choose an eligible version for the approved repository pin and
+provision matching trusted Cargo, rustc and rustdoc. Ordinary repository
+conformance checks use the repository's own toolchain requirements.
+For an older checker without the query, use its release documentation.
+The published Barbican v0.48.0 qualifies only Rust 1.95.0 for comparison.
+
 - Use a disposable candidate workspace with its `Cargo.lock` already resolved.
   Take the proposed lockfile from the change under review, or resolve it in a
   separately isolated preparation step. Obtain the exact comparison commit
@@ -22,15 +36,26 @@ with explicit checker, provider, policy and IOC selection. [GitHub setup](ci.md#
   Supply the exact policy, reviewed records, and applicable scanner and
   toolchain configuration that the candidate is allowed to use. Have a
   maintainer or protected workflow approve intentional changes to these files.
-- Use the independently provisioned native Rust 1.95.0 binaries in an absolute
-  physical toolchain `bin` directory, reviewed cargo-deny 0.19.6 and a prepared
-  Cargo home with the locked inputs and advisory database available. Supply
+- Use independently provisioned native binaries for the exact eligible Rust
+  release in the approved repository pin.
+  Supply an absolute physical toolchain `bin` directory, reviewed cargo-deny
+  0.19.6 and a prepared Cargo home with the locked inputs and advisory database
+  available. Supply
   `--cargo-audit` with reviewed cargo-audit 0.22.1 if the approved policy uses
   it. That route refuses a repository `.cargo/audit.toml`. Prepare the
   advisory database and dependency cache as part of trusted setup. Comparison uses
-  those supplied data without establishing freshness. Use a protected setup
-  directory, and hold the candidate and approval inputs stable for the
-  invocation.
+  those supplied data without establishing freshness. Keep the disposable
+  checkout, approval files and evaluator setup under exclusive operator or runner
+  control throughout the invocation. The checker validates captured source bytes
+  before Cargo reads the same checkout and rechecks input custody before passing.
+  Use crates.io and confined, exact source declarations. Legacy `[project]`
+  and `[replace]` tables and lockfile replacement records stop comparison
+  before Cargo.
+  An explicitly excluded fixture stays outside source validation when the
+  captured workspace and lockfile leave it unused and membership is
+  unambiguous. Comparison captures intervening manifests for workspace
+  inheritance. Use an isolated checkout with no enclosing `Cargo.toml`; Cargo
+  member discovery must stay within the captured tree.
 - Resolve the checker from a trusted launcher. Consumers with independent
   release approvals can use `--check-installed` with the reviewed source,
   native binary and licence digests before launching it.

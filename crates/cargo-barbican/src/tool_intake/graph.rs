@@ -330,5 +330,12 @@ pub(crate) fn build_evaluator(evaluator: &Evaluator) -> Result<BuildEvaluator> {
             host: host.into(),
         })
     }
-    Ok(BuildEvaluator{cargo:identity(&evaluator.cargo,&evaluator.cargo_version,&evaluator.host)?,rustc:identity(&evaluator.rustc,&evaluator.rustc_version,&evaluator.host)?,qualification_sha256:sha256(format!("cargo-tool/v1;cargo=f2d3ce0bd7f24a49f8f72d9000448f8838c4e850;rustc=59807616e1fa2540724bfbac14d7976d7e4a3860;host={};resolver=2,3;verified-path;controlled-environment",evaluator.host).as_bytes())})
+    let cargo = identity(&evaluator.cargo, &evaluator.cargo_version, &evaluator.host)?;
+    let rustc = identity(&evaluator.rustc, &evaluator.rustc_version, &evaluator.host)?;
+    let qualification_sha256 = sha256(format!("cargo-tool/v1;cargo={};rustc={};host={};resolver=2,3;verified-path;controlled-environment",cargo.commit,rustc.commit,evaluator.host).as_bytes());
+    Ok(BuildEvaluator {
+        cargo,
+        rustc,
+        qualification_sha256,
+    })
 }

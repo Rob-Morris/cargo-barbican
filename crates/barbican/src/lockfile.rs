@@ -12,11 +12,16 @@ const SOURCE_PRECISE_SEPARATOR: char = '#';
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Lockfile {
     packages: Vec<LockedPackage>,
+    has_replacements: bool,
 }
 
 impl Lockfile {
     pub fn packages(&self) -> &[LockedPackage] {
         &self.packages
+    }
+
+    pub fn has_replacements(&self) -> bool {
+        self.has_replacements
     }
 
     pub(crate) fn package_index(&self) -> LockedPackageIndex<'_> {
@@ -263,7 +268,10 @@ fn parse_lockfile_evidence(
             },
         )
         .collect();
-    Ok(InventoryLockfile::Strict(Lockfile { packages }))
+    Ok(InventoryLockfile::Strict(Lockfile {
+        packages,
+        has_replacements: raw.package.iter().any(|package| package.replace.is_some()),
+    }))
 }
 
 fn resolve_locked_dependency(

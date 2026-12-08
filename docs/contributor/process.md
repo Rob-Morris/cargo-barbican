@@ -135,13 +135,13 @@ runner. See the [provenance record](../dependency-reviews/2026-11-08-native-fixt
 Linux retains unsupported-host refusal coverage and does not claim native
 installation qualification.
 
-Cargo-tool tests are a separate native Cargo/rustc1.95.0 route on macOS ARM64
+Cargo-tool tests exercise the exact selected native Cargo/rustc pair on macOS ARM64
 and Linux x86-64. The ordinary hermetic suite includes an explicitly authored,
 reviewed inert two-binary fixture: it may compile/install only into its owned
 temporary roots and statically inspect outputs, never execute installed fixture
 binaries. `sh scripts/verify-cargo-tools.sh` additionally requires the existing
 reviewed cargo-deny0.19.6 and cargo-audit0.22.1 and working network access. It
-runs all three native journeys in the release profile, matching shipped code
+runs the scanner and application journeys in the release profile, matching shipped code
 and avoiding repeated debug-build hashing costs. It freshly fetches advisory
 data before frozen scanner evaluation, proves stable
 review identity across unchanged refreshes and checks an explicit root-licence
@@ -149,24 +149,55 @@ rejection. A separate authored-source journey drives the application owners
 through explicit acceptance, cached input handoff, native install, correspondence,
 consumer admission and controlled native failure/cancellation/late publication.
 Installed fixture programs are never invoked; deliberately authored build
-fixtures run only after their completed assessment. CI invokes all three journeys
-on both native runners after scanner provisioning. Their synthetic origins do
+fixtures run only after their completed assessment. CI invokes these journeys
+on both native runners after scanner provisioning. The stored-review lifecycle
+exercises an authored Git package through installation and admission. Its
+synthetic Git origin and the scanner fixtures do
 not establish publisher authentication; authenticated registry and Git journeys
 require separate qualification. Ordinary tests also compare production graph
 binding to independent native rustc observations for resolver2 and resolver3.
 Missing native prerequisites are failures, not silently skipped required proof.
 
 Run `python3 -B scripts/verify-native-comparison.py` for native dependency
-comparison qualification. It requires Rust 1.95.0, the same reviewed
+comparison qualification. It builds the checker with repository Rust 1.95.0
+and uses the independently selected fixture evaluator. It requires the same reviewed
 cargo-deny and cargo-audit, network access for its prepared fixture cache, and
 a protected Git executable with `--no-lazy-fetch` support. The harness uses
 `/usr/bin/git` by default. If it lacks that option, set `BARBICAN_COMPARE_GIT`
-to the absolute path of an independently reviewed Git. The journey runs the exact Git
-baseline integration test, provisions a private cache for an authored fixture,
-and exercises the installer check and the real comparison-to-fixture-build
-wrapper. It also covers unavailable configuration, cancellation and explicit
-IOC. The local installation receipt is fixture data. CI runs the journey on
+to the absolute path of an independently reviewed Git. The exact Git test
+checks baseline commit custody. The comparison fixture resolves a crates.io
+package from its prepared cache and exercises the installer check and guarded
+build. Separate cases reject alternate registries declared in the candidate
+manifest or lockfile before evaluator setup. On the 1.100 line, the fixture
+also checks that Cargo's `registry.global-min-publish-age` setting stops
+comparison before metadata. Barbican evaluates release age under its approved
+policy. The harness checks cancellation and explicitly required IOC. The local
+installation receipt is fixture data. CI runs the journey on
 macOS ARM64 and Linux x86-64 to collect separate evidence for those routes.
+
+Run `python3 -B scripts/verify-native-rust-matrix.py` on macOS ARM64 and GNU
+Linux x86-64 to qualify every exact row in the
+[evaluator table](../../crates/cargo-barbican/src/native_rust_evaluators.json).
+The driver authenticates and installs each official Cargo, rustc and target
+standard library into a temporary prefix, then runs comparison and Cargo-tool
+qualification with those physical executables. The job log records the host,
+release, component and executable digests, version probes and route outcome.
+The checker, test executables and scanners use the repository compiler.
+For a single row, provision the evaluator under an owned scratch directory and
+run both journeys from the checkout:
+
+```sh
+export BARBICAN_TEST_EVALUATOR_RELEASE=1.97.1
+scratch=$(mktemp -d)
+bin=$(sh scripts/provision-native-rust-evaluator.sh "$BARBICAN_TEST_EVALUATOR_RELEASE" "$scratch/toolchain") || exit 1
+export BARBICAN_TEST_EVALUATOR_BIN="$bin"
+python3 -B scripts/verify-native-comparison.py && sh scripts/verify-cargo-tools.sh
+```
+
+The two variables select the evaluator only in the qualification harness.
+Without them, standalone journeys use the installed 1.95.0 fixture. Record both
+native hosts and both routes before releasing a new row. Rust distribution
+intake and upstream security support have independent scopes.
 
 The real nextest journey uses `sh scripts/verify-nextest.sh`, which pins the
 reviewed minimal-feature 0.9.146 route and exports

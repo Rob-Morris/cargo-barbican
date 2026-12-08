@@ -108,8 +108,8 @@ the exact prose/reviewer and review. Evidence content excludes collection times
 and generated freshness deadlines; observations separately bind fresh checks.
 Material source/security/policy/evaluator changes invalidate old authority.
 
-The native frozen graph protocol is qualified for the exact Cargo/rustc1.95.0
-commits and resolver2/3. It retains real selected binary targets, features,
+The native frozen graph protocol is qualified for the [listed native Cargo/rustc releases and commits](../../crates/cargo-barbican/src/native_rust_evaluators.json)
+and resolver2/3. It retains real selected binary targets, features,
 normal/build parentage and host/proc-macro context. Ambiguous/unbound/truncated
 output refuses; it cannot fall back to the all-metadata graph. `declared_targets`
 on an edge preserves Cargo metadata declaration alternatives (including inactive
@@ -544,6 +544,13 @@ available for recovery.
 cargo barbican --version
     Print the shipped cargo-barbican version.
 
+cargo-barbican toolchain evaluator-versions
+    List exact Rust releases for protected comparison and reviewed Cargo tools
+    on macOS ARM64 and Linux x86-64. Print one release per stdout line in
+    ascending version order. Read this binary's embedded table without
+    repository discovery, storage, network requests, or tool execution.
+    Success exits 0. All other prerequisites of the selected workflow apply.
+
 cargo barbican toolchain check
     Check exact Rust toolchain conformance over the discovered current workspace.
     Validate rust-toolchain.toml, active rustup/Cargo/rustc/rustdoc release/host
@@ -922,8 +929,10 @@ cargo barbican self init [--toolchain <exact-channel>] [--ci <system>]
     Explicit `--ci-comparison CONFIG.json` selects a separate evidence-only
     controller at `.github/workflows/barbican-comparison.yml`. It requires
     `--ci github` and conflicts with `--ci-bootstrap`. Direct dispatch resolves
-    the root and relative profile path before Cargo. A valid Rust 1.95.0 pin
-    and governance compatible with comparison are required. Existing workflow
+    the root and relative profile path before Cargo. Run
+    `cargo-barbican toolchain evaluator-versions` to list exact Rust releases
+    eligible for this profile. Comparison-compatible governance is also
+    required. Existing workflow
     files are preserved. An existing comparison workflow causes exit 1 and
     the intended contents are printed. The strict schema 1 config binds the
     controller tag, provider and policy repositories and full commits, runner

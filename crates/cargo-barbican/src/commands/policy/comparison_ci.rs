@@ -34,10 +34,15 @@ enum Runner {
 }
 
 pub(super) fn render(root: &Path, path: &Path, config: &BarbicanConfig) -> Result<String, String> {
-    if !matches!(inspect_toolchain_pin(root), ToolchainPinState::Valid(pin) if pin.as_str() == "1.95.0")
-    {
-        return Err("comparison CI requires a physical Rust 1.95.0 evaluator and a matching repository channel".into());
+    use crate::controlled_process::{NATIVE_EVALUATOR_VERSIONS_HINT, native_release};
+    let release = match inspect_toolchain_pin(root) {
+        ToolchainPinState::Valid(pin) => native_release(pin.as_str()),
+        _ => Err(NATIVE_EVALUATOR_VERSIONS_HINT.into()),
     }
+    .map_err(|detail| {
+        format!("Comparison CI requires an eligible exact channel in the repository rust-toolchain.toml. {detail}")
+    })?
+    .release;
     let targets =
         crate::commands::load_reviewed_targets(root, Path::new(REVIEWED_TARGETS_CONFIG_FILE))
             .map_err(|error| error.to_string())?;
@@ -46,10 +51,10 @@ pub(super) fn render(root: &Path, path: &Path, config: &BarbicanConfig) -> Resul
     {
         return Err("comparison CI cannot establish installed tool or toolchain admission".into());
     }
-    render_text(&ci_bootstrap::read(path)?)
+    render_text(&ci_bootstrap::read(path)?, release)
 }
 
-fn render_text(text: &str) -> Result<String, String> {
+fn render_text(text: &str, release: &str) -> Result<String, String> {
     let config: Profile =
         serde_json::from_str(text).map_err(|e| format!("invalid comparison profile: {e}"))?;
     ci_bootstrap::validate_controller(
@@ -82,6 +87,7 @@ fn render_text(text: &str) -> Result<String, String> {
         ("RUNNER", runner),
         ("MACHINE", machine),
         ("HOST", host),
+        ("RUST_RELEASE", release),
         ("IOC", if config.ioc { "true" } else { "false" }),
     ] {
         workflow = workflow.replace(&format!("@@{key}@@"), value);

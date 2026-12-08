@@ -442,22 +442,91 @@ pub(crate) fn evaluator_version(
     String::from_utf8(output.stdout).map_err(err)
 }
 
-pub(crate) fn qualify_native_version(observed: &str, program: &str, host: &str) -> Result<()> {
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NativeRelease {
+    pub release: &'static str,
+    cargo_commit: &'static str,
+    rustc_commit: &'static str,
+}
+
+static NATIVE_RELEASES: std::sync::LazyLock<Vec<NativeRelease>> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("native_rust_evaluators.json"))
+        .expect("invalid built-in native Rust evaluator matrix")
+});
+
+pub(crate) const NATIVE_EVALUATOR_VERSIONS_HINT: &str = "Run the same verified Barbican binary with `toolchain evaluator-versions` to list eligible versions.";
+
+pub(crate) fn native_evaluator_versions() -> impl Iterator<Item = &'static str> {
+    NATIVE_RELEASES.iter().map(|row| row.release)
+}
+
+pub(crate) fn native_release(release: &str) -> Result<&'static NativeRelease> {
+    NATIVE_RELEASES
+        .iter()
+        .find(|row| row.release == release)
+        .ok_or_else(|| format!(
+            "unqualified native Rust evaluator release {release}. {NATIVE_EVALUATOR_VERSIONS_HINT}"
+        ))
+}
+
+pub(crate) fn qualify_native_version(
+    observed: &str,
+    program: &str,
+    host: &str,
+) -> Result<&'static NativeRelease> {
+    fn field<'a>(observed: &'a str, name: &str) -> Result<&'a str> {
+        let mut values = observed.lines().filter_map(|line| line.strip_prefix(name));
+        match (values.next(), values.next()) {
+            (Some(value), None) => Ok(value),
+            _ => Err(format!("missing or repeated native evaluator field {name}")),
+        }
+    }
+    let row = native_release(field(observed, "release: ")?)?;
     let commit = match program {
-        "cargo" => "f2d3ce0bd7f24a49f8f72d9000448f8838c4e850",
-        "rustc" | "rustdoc" => "59807616e1fa2540724bfbac14d7976d7e4a3860",
+        "cargo" => row.cargo_commit,
+        "rustc" | "rustdoc" => row.rustc_commit,
         _ => return Err("unknown native evaluator".into()),
     };
-    if observed.starts_with(&format!("{program} 1.95.0 "))
-        && observed.lines().any(|line| line == format!("host: {host}"))
-        && observed
-            .lines()
-            .any(|line| line == format!("commit-hash: {commit}"))
+    if observed.starts_with(&format!("{program} {} ", row.release))
+        && field(observed, "host: ")? == host
+        && field(observed, "commit-hash: ")? == commit
     {
-        Ok(())
+        Ok(row)
     } else {
         Err(format!(
-            "unqualified {program} version or native host; exact 1.95.0 native tuple required"
+            "unqualified {program} version, commit or native host"
         ))
+    }
+}
+
+#[cfg(test)]
+mod matrix_tests {
+    use super::*;
+
+    #[test]
+    fn native_releases_are_ordered_unique_exact_tuples() {
+        let rows: Vec<NativeRelease> =
+            serde_json::from_str(include_str!("native_rust_evaluators.json")).unwrap();
+        assert!(!rows.is_empty());
+        let mut previous = None;
+        for row in rows {
+            let parts: Vec<u32> = row.release.split('.').map(|s| s.parse().unwrap()).collect();
+            let [major, minor, patch] = parts[..] else {
+                panic!("invalid release")
+            };
+            assert_eq!(row.release, format!("{major}.{minor}.{patch}"));
+            let version = (major, minor, patch);
+            assert!(previous.is_none_or(|prior| prior < version));
+            previous = Some(version);
+            for commit in [row.cargo_commit, row.rustc_commit] {
+                assert_eq!(commit.len(), 40);
+                assert!(
+                    commit
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                );
+            }
+        }
     }
 }

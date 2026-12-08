@@ -1309,6 +1309,18 @@ exact evaluator builds and retained failure/cancellation outcomes.
 `--cache-reason`. Existing runtime conformance remains the separate
 `toolchain check` command below.
 
+## toolchain evaluator-versions
+
+```sh
+cargo-barbican toolchain evaluator-versions
+```
+
+List exact Rust releases eligible for
+[protected comparison](comparison.md) and [reviewed Cargo tools](cargo-tools.md)
+on macOS ARM64 and Linux x86-64. The direct command prints one version per
+line from the running Barbican binary, without reading repository settings or
+probing installed tools.
+
 ## toolchain check
 
 ```bash

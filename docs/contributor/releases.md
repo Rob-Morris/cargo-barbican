@@ -15,9 +15,10 @@ and [notice custody](../dependency-reviews/2026-11-25-binary-distribution-notice
    versions, lockfile workspace versions, canonical Summary/index, README/docs
    and generated template pins coherent. The setup action pins the already
    reviewed receipt-capable bootstrap commit
-   `383f8442e2e8e22c95c6a43094680f5dd13d9057`. Cut the version commit on top of
-   that bootstrap commit and squash in the reviewed development changes. Push
-   the resulting candidate so GitHub can fetch the bootstrap during rehearsal.
+   `383f8442e2e8e22c95c6a43094680f5dd13d9057`. Keep the bootstrap in the
+   release history. Cut the version commit from current `main` with the
+   reviewed development changes squashed in. Push the resulting candidate
+   so GitHub can rehearse that exact commit.
    The standalone docs, generated workflow and release check use the same
    exact SHA. Review a replacement as a separate bootstrap source change.
 2. When changing the emitted download's token or permission contract, observe the inert hosted token fixture
@@ -71,14 +72,16 @@ Push the reviewed candidate commit to the canonical repository under
 version bundle and the exact setup action pin. For example:
 
 ```sh
-candidate=$(git rev-parse dev)
+candidate=$(git rev-parse HEAD)
 git push origin "$candidate:refs/heads/release-candidate/vX.Y.Z"
 # Wait for Pre-tag release rehearsal in GitHub Actions, then check the result.
 sh scripts/check-release-rehearsal.sh "$candidate"
 ```
 
-The rehearsal shares the two production builders and the four native payload
-checks, including exact linkage, runtime and scanner-backed adoption. It also
+The rehearsal requires the same canonical verification and complete native
+Rust evaluator matrix as ordinary CI, on the exact candidate commit. It
+shares the two production builders and the four native payload checks,
+including exact linkage, runtime and scanner-backed adoption. It also
 combines the two receipts to verify notice agreement. It selects the highest
 immutable stable public version below the candidate once for the matrix.
 It checks that predecessor's real signed installation on the same runner

@@ -1,6 +1,6 @@
 [package]
 name = "cargo-barbican"
-version = "0.48.0"
+version = "0.49.0"
 description = "Cargo subcommand for Rust supply-chain hardening. Invokable as `cargo barbican`."
 edition.workspace = true
 license.workspace = true
@@ -25,7 +25,7 @@ pgp = { version = "=0.21.1", default-features = false }
 rpgpie = { path = "../../vendor/rpgpie", version = "=0.12.0", default-features = false }
 clap = { version = "=4.6.1", features = ["derive"] }
 serde = { version = "=1.0.228", features = ["derive"] }
-serde_json = "=1.0.149"
+serde_json = "=1.0.157"
 signal-hook = { version = "=0.3.18", default-features = false }
 similar = { version = "=3.1.1", default-features = false, features = ["text"] }
 ureq = { version = "=3.3.0", default-features = false, features = ["rustls"] }

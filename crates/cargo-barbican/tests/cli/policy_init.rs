@@ -346,7 +346,7 @@ fn policy_init_creates_minimal_scaffold_and_next_steps() {
     assert!(rendered.contains("- docs/dependency-reviews: created\n"));
     assert!(rendered.contains("- docs/dependency-reviews/README.md: created\n"));
     assert!(rendered.contains(
-        "Adoption guide: https://github.com/Rob-Morris/cargo-barbican/blob/v0.48.0/docs/user/adoption.md"
+        "Adoption guide: https://github.com/Rob-Morris/cargo-barbican/blob/v0.49.0/docs/user/adoption.md"
     ));
     assert!(rendered.contains("Review current dependencies"));
     assert!(stderr.is_empty());
@@ -369,7 +369,7 @@ fn policy_init_without_ci_does_not_emit_workflow() {
     assert!(!temp_dir.join(".github/workflows/barbican.yml").exists());
     let rendered = String::from_utf8(stdout).expect("stdout should be utf8");
     assert!(rendered.contains("self init --ci github"));
-    assert!(rendered.contains("blob/v0.48.0/docs/user/ci.md#pre-commit-hook"));
+    assert!(rendered.contains("blob/v0.49.0/docs/user/ci.md#pre-commit-hook"));
     assert!(stderr.is_empty());
 }
 
@@ -424,7 +424,7 @@ fn policy_init_ci_github_emits_enforcement_workflow() {
     );
     assert!(!workflow.contains("cargo barbican inventory --enforce"));
     assert!(workflow.contains("cargo install --locked"));
-    assert!(workflow.contains("version: 0.48.0"));
+    assert!(workflow.contains("version: 0.49.0"));
     assert!(
         workflow
             .contains("uses: Rob-Morris/cargo-barbican@383f8442e2e8e22c95c6a43094680f5dd13d9057")
@@ -1204,7 +1204,18 @@ fn comparison_profile_validates_immutable_authorities_and_distinct_selection() {
         "[toolchain]\nchannel='1.94.0'\n",
     )
     .unwrap();
-    assert_eq!(comparison_init(&root, &profile).0, ExitCode::FAILURE);
+    let (status, output) = comparison_init(&root, &profile);
+    assert_eq!(status, ExitCode::FAILURE);
+    assert!(
+        output.contains("unqualified native Rust evaluator release 1.94.0"),
+        "{output}"
+    );
+    assert!(output.contains("toolchain evaluator-versions"), "{output}");
+    assert!(!root.join(".github/workflows").exists());
+    fs::remove_file(root.join("rust-toolchain.toml")).unwrap();
+    let (status, output) = comparison_init(&root, &profile);
+    assert_eq!(status, ExitCode::FAILURE);
+    assert!(output.contains("toolchain evaluator-versions"), "{output}");
     assert!(!root.join(".github/workflows").exists());
 }
 
@@ -1213,7 +1224,12 @@ fn comparison_profile_generates_only_the_selected_controller_and_preserves_exist
     for (ioc, runner) in [(false, "macos-26"), (true, "ubuntu-24.04")] {
         let root = fresh_temp_dir();
         write_root_manifest(&root);
-        write_toolchain_pin(&root);
+        let release = if ioc { "1.97.1" } else { "1.95.0" };
+        fs::write(
+            root.join("rust-toolchain.toml"),
+            format!("[toolchain]\nchannel='{release}'\n"),
+        )
+        .unwrap();
         let workflows = root.join(".github/workflows");
         fs::create_dir_all(&workflows).unwrap();
         for filename in ["barbican.yml", "barbican-admission.yml"] {
@@ -1227,6 +1243,7 @@ fn comparison_profile_generates_only_the_selected_controller_and_preserves_exist
         let controller = workflows.join("barbican-comparison.yml");
         let source = fs::read_to_string(&controller).unwrap();
         assert!(!source.contains("@@"));
+        assert!(source.contains(&format!(r#"report["evaluator"]["version"] == "{release}""#)));
         assert!(source.contains(&format!("REQUIRE_IOC: '{ioc}'")));
         assert!(source.contains(&format!("runs-on: {runner}")));
         assert_eq!(source.matches("persist-credentials: false").count(), 3);

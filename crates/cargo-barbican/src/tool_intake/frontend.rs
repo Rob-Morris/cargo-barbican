@@ -359,21 +359,35 @@ fn run_operation(
         ),
     };
     let evaluator_stage = super::source::Stage::new()?;
-    let requested_paths = match command {
-        ToolCommand::Review(args) => Some((args.cargo.clone(), args.rustc.clone())),
+    let admission = if let ToolCommand::AdmissionCheck(args) = command {
+        Some(super::admission::prepare(
+            &ctx,
+            args.installation_id.parse().map_err(super::process::err)?,
+        )?)
+    } else {
+        None
+    };
+    let reviewed = match command {
+        ToolCommand::Accept(args) => Some(load_review(
+            &ctx,
+            &args.review_id.parse().map_err(super::process::err)?,
+        )?),
+        ToolCommand::Install(args) => Some(load_review(
+            &ctx,
+            &args.review_id.parse().map_err(super::process::err)?,
+        )?),
         _ => None,
     };
-    let requested_paths = match command {
-        ToolCommand::Accept(args) => {
-            let review = load_review(&ctx, &args.review_id.parse().map_err(super::process::err)?)?;
-            Some((Some(review.request.cargo), Some(review.request.rustc)))
-        }
-        ToolCommand::Install(args) => {
-            let review = load_review(&ctx, &args.review_id.parse().map_err(super::process::err)?)?;
-            Some((Some(review.request.cargo), Some(review.request.rustc)))
-        }
-        ToolCommand::AdmissionCheck(_) => Some((None, None)),
-        _ => requested_paths,
+    let bound_review = reviewed
+        .as_ref()
+        .or_else(|| admission.as_ref().map(|entry| &entry.review));
+    let requested_paths = match (command, bound_review) {
+        (_, Some(review)) => Some((
+            Some(review.request.cargo.as_path()),
+            Some(review.request.rustc.as_path()),
+        )),
+        (ToolCommand::Review(args), None) => Some((args.cargo.as_deref(), args.rustc.as_deref())),
+        _ => None,
     };
     if let Some((cargo, rustc)) = requested_paths {
         let config = super::policy::configuration(&ctx)?;
@@ -382,12 +396,13 @@ fn run_operation(
             barbican::LockfileAdvisoryScanner::CargoAudit | barbican::LockfileAdvisoryScanner::Both
         );
         ctx.progress.phase(Phase::Evaluators);
-        ctx.evaluator = Some(Evaluator::capture(
-            cargo.as_deref(),
-            rustc.as_deref(),
+        ctx.evaluator = Some(Evaluator::capture_bound(
+            cargo,
+            rustc,
             &evaluator_stage.root,
             &ctx.budget,
             uses_audit,
+            bound_review.map(|review| (&review.subject.evaluator, &review.policy)),
         )?);
     }
     let result = match command {
@@ -523,24 +538,26 @@ fn run_operation(
             };
             serde_json::json!({"schema_version":1,"operation":"review","status":if blocked{"evidence-complete-blocked"}else{"evidence-complete-pending-human"},"review_id":id.to_string(),"subject_id":stored.review.subject_id.to_string(),"policy_id":stored.review.policy_id.to_string(),"policy_sha256":stored.policy.policy_sha256,"subject":stored.subject,"findings":stored.evidence.content.findings,"baseline":baseline,"source_directory":source_directory,"dossier_directory":dossier_directory,"assessment_record":ctx.stores.data.root().join(&scaffold_path),"next_action":next_action})
         }
-        ToolCommand::Accept(args) => {
-            let review = load_review(&ctx, &args.review_id.parse().map_err(super::process::err)?)?;
-            super::acceptance::accept(&ctx, &review, args)?
-        }
-        ToolCommand::Install(args) => {
-            let review = load_review(&ctx, &args.review_id.parse().map_err(super::process::err)?)?;
-            super::installation::install(&ctx, &review, args)?
-        }
+        ToolCommand::Accept(args) => super::acceptance::accept(
+            &ctx,
+            reviewed.as_ref().ok_or("missing accept review")?,
+            args,
+        )?,
+        ToolCommand::Install(args) => super::installation::install(
+            &ctx,
+            reviewed.as_ref().ok_or("missing install review")?,
+            args,
+        )?,
         ToolCommand::InstallationCheck {
             installation_id, ..
         } => super::check::installation_check(
             &ctx,
             &installation_id.parse().map_err(super::process::err)?,
         )?,
-        ToolCommand::AdmissionCheck(args) => super::admission::admission_check(
+        ToolCommand::AdmissionCheck(args) => super::admission::check_prepared(
             &ctx,
-            &args.installation_id.parse().map_err(super::process::err)?,
             args,
+            admission.ok_or("missing prepared tool admission")?,
         )?,
     };
     drop(scope);

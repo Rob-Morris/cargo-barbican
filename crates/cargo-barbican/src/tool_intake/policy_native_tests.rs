@@ -16,7 +16,7 @@ fn write(root: &Path, relative: &str, text: &str) {
 
 fn context(stage: &source::Stage) -> Context {
     let budget = process::Budget::new(false).unwrap();
-    let evaluator = process::Evaluator::capture(None, None, &stage.root, &budget, true).unwrap();
+    let evaluator = crate::tool_intake::fixture_evaluator::capture(&stage.root, &budget);
     let stores = Stores::open(
         &stage.root,
         None,

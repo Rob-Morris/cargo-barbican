@@ -1429,17 +1429,12 @@ mod tests {
 
     fn source_evaluator(ctx: &Context) -> process::Evaluator {
         let host = process::native_host().unwrap();
-        let bin = std::env::var_os("RUSTUP_HOME")
-            .map(PathBuf::from)
-            .unwrap_or(process::absolute_home().unwrap().join(".rustup"))
-            .join("toolchains")
-            .join(format!("1.95.0-{host}"))
-            .join("bin");
+        let bin = crate::tool_intake::fixture_evaluator::bin(&host);
         let cargo = process::Executable::capture(&bin.join("cargo"), &ctx.budget).unwrap();
         let rustc = process::Executable::capture(&bin.join("rustc"), &ctx.budget).unwrap();
         let environment =
             process::base_environment(&ctx.current, &ctx.original_cargo_home, &rustc.path);
-        let version = |executable: &process::Executable, name: &str, commit: &str| {
+        let version = |executable: &process::Executable, name: &str| {
             super::super::output_files::require_native_executable(&executable.path).unwrap();
             let output = process::run(
                 executable,
@@ -1451,16 +1446,16 @@ mod tests {
             .unwrap();
             assert!(output.status.success());
             let text = String::from_utf8(output.stdout).unwrap();
-            assert!(text.starts_with(&format!("{name} 1.95.0 ")));
-            assert!(
-                text.lines()
-                    .any(|line| line == format!("commit-hash: {commit}"))
+            assert_eq!(
+                process::qualify_native_version(&text, name, &host)
+                    .unwrap()
+                    .release,
+                crate::tool_intake::fixture_evaluator::release()
             );
-            assert!(text.lines().any(|line| line == format!("host: {host}")));
             text
         };
-        let cargo_version = version(&cargo, "cargo", "f2d3ce0bd7f24a49f8f72d9000448f8838c4e850");
-        let rustc_version = version(&rustc, "rustc", "59807616e1fa2540724bfbac14d7976d7e4a3860");
+        let cargo_version = version(&cargo, "cargo");
+        let rustc_version = version(&rustc, "rustc");
         process::Evaluator {
             // These bounded identity fixtures are never invoked by source preparation.
             inspector: process::Executable::capture(Path::new("/bin/sh"), &ctx.budget).unwrap(),

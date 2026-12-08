@@ -150,6 +150,7 @@ pub(super) fn policy_digest(
 
 pub(super) struct Authority {
     pub root: PathBuf,
+    pub release: &'static str,
     digest: Sha256Digest,
     checker: Executable,
     pin: Option<String>,
@@ -278,18 +279,22 @@ impl Authority {
                 "running checker version differs from the approved pin",
             ));
         }
-        match toolchain::inspect_toolchain_pin(&policy) {
-            toolchain::ToolchainPinState::Valid(channel) if channel.as_str() == "1.95.0" => {}
-            _ => {
-                return Err(Failure::new(
-                    "policy",
-                    Status::Unavailable,
-                    "toolchain_pin_unqualified",
-                    "qualified comparison requires an exact rust-toolchain.toml for 1.95.0",
-                ));
-            }
+        use crate::controlled_process::{NATIVE_EVALUATOR_VERSIONS_HINT, native_release};
+        let release = match toolchain::inspect_toolchain_pin(&policy) {
+            toolchain::ToolchainPinState::Valid(channel) => native_release(channel.as_str()),
+            _ => Err(NATIVE_EVALUATOR_VERSIONS_HINT.into()),
         }
+        .map_err(|detail| {
+            Failure::new(
+                "policy",
+                Status::Unavailable,
+                "toolchain_pin_unqualified",
+                format!("Protected comparison needs an eligible exact channel in the approved rust-toolchain.toml and matching trusted executables selected with --toolchain-bin. {detail}"),
+            )
+        })?
+        .release;
         Ok(Self {
+            release,
             root: policy,
             digest: policy_digest,
             checker,

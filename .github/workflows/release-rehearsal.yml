@@ -47,6 +47,10 @@ jobs:
       version: ${{ needs.candidate.outputs.version }}
       upgrade-baseline: ${{ needs.candidate.outputs.baseline }}
 
+  native_evaluators:
+    needs: candidate
+    uses: ./.github/workflows/verify-native.yml
+
   compare_notices:
     needs: [candidate, payloads]
     runs-on: ubuntu-22.04
@@ -115,7 +119,7 @@ jobs:
 
   verdict:
     if: always()
-    needs: [candidate, payloads, compare_notices, signed_installs]
+    needs: [candidate, payloads, compare_notices, signed_installs, native_evaluators]
     runs-on: ubuntu-22.04
     permissions: {}
     env:
@@ -123,9 +127,10 @@ jobs:
       PAYLOADS: ${{ needs.payloads.result }}
       NOTICES: ${{ needs.compare_notices.result }}
       INSTALLS: ${{ needs.signed_installs.result }}
+      EVALUATORS: ${{ needs.native_evaluators.result }}
     steps:
       - name: Require every rehearsal check to pass
         run: |
-          printf 'Candidate: %s, payloads: %s, notices: %s, signed installs: %s\n' \
-            "$CANDIDATE" "$PAYLOADS" "$NOTICES" "$INSTALLS"
-          test "$CANDIDATE/$PAYLOADS/$NOTICES/$INSTALLS" = success/success/success/success
+          printf 'Candidate: %s, payloads: %s, notices: %s, signed installs: %s, native evaluators: %s\n' \
+            "$CANDIDATE" "$PAYLOADS" "$NOTICES" "$INSTALLS" "$EVALUATORS"
+          test "$CANDIDATE/$PAYLOADS/$NOTICES/$INSTALLS/$EVALUATORS" = success/success/success/success/success

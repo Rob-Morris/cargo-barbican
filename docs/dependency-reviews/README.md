@@ -60,6 +60,10 @@ requires re-review.
 `inspect` can supply evidence for a review record, but it does not by itself
 activate an entry in `reviewed-targets.toml`.
 
+## Native Rust evaluators
+
+- [Exact stable Rust evaluator review](2026-12-08-native-rust-evaluators.md).
+
 ## Rust distribution Phase0 qualification
 
 - [Embedded public verifier](2026-11-04-embedded-public-verifier.md) and
@@ -125,6 +129,8 @@ consumer toolchain acceptance.
   Hosted token/runtime acceptance remains separate from this source review.
 
 ## Recent security remediation
+
+- [serde_json 1.0.157 advisory remediation](2026-12-08-serde-json-remediation.md).
 
 - [WebPKI distrust remediation](2026-10-21-webpki-distrust-remediation.md) —
   transitive certificate validation/root store; fixes RUSTSEC-2026-0381/0382.

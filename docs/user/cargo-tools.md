@@ -8,12 +8,21 @@ continues to compose repository checks and never installs tools automatically.
 
 ## Prerequisites and scope
 
-The qualified evaluator is native Cargo/rustc 1.95.0 at their exact upstream
-commits, with trusted cargo-deny 0.19.6 and, when selected by policy,
+Run `cargo-barbican toolchain evaluator-versions` to list the exact Rust versions
+eligible for native Cargo-tool evaluation. This read-only command uses the
+running binary's built-in list and prints one version per line. Choose a
+trusted Cargo and rustc pair independently of the repository's build pin.
+For an older checker without the query, use its release documentation.
+Both tools must match the same release, upstream commits and native host.
+Use trusted cargo-deny 0.19.6 and, when selected by policy,
 cargo-audit 0.22.1. These tools must already be trusted and installed. Barbican
 does not install a scanner or compiler to review its own replacement. Explicit
 `--cargo` and `--rustc` paths select already installed regular executables;
 Rustup proxies, wrappers and unqualified evaluator tuples are refused.
+Omitting both selectors uses the existing Rust 1.95.0 default. Acceptance,
+installation and consumer admission recover the physical paths recorded by
+review. For Cargo external subcommands, the first Cargo on the consumer
+PATH must match the reviewed Cargo digest.
 
 The native routes target macOS ARM64 and Linux x86-64, resolver 2 or 3, native
 host builds, explicit binary targets, and the `release` or `dev` profile.

@@ -108,16 +108,13 @@ fn capture_with_budget(ctx: &Context, budget: &process::Budget) -> Result<Origin
     }
     let evaluator = ctx.evaluator()?;
     evaluator.recheck(budget)?;
-    let evaluator_sha256 = [
+    let evaluator_sha256 = process::policy_digests(
+        &evaluator.inspector,
         &evaluator.cargo,
         &evaluator.rustc,
         &evaluator.deny,
-        &evaluator.inspector,
-    ]
-    .into_iter()
-    .chain(evaluator.audit.iter())
-    .map(|exe| exe.sha256.clone())
-    .collect();
+        evaluator.audit.as_ref(),
+    );
     let (tool_exceptions, ioc_exceptions) = load_exceptions(ctx, &config, &policy_sha256, budget)?;
     let policy = OriginPolicy {
         schema_version: 1,
@@ -1747,8 +1744,7 @@ mod tests {
         use super::super::{context::NativeContext, source::Stage, store::Stores};
         let stage = Stage::new().unwrap();
         let budget = process::Budget::new(false).unwrap();
-        let evaluator =
-            process::Evaluator::capture(None, None, &stage.root, &budget, true).unwrap();
+        let evaluator = crate::tool_intake::fixture_evaluator::capture(&stage.root, &budget);
         let stores = Stores::open(
             &stage.root,
             None,

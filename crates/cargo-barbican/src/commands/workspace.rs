@@ -209,12 +209,13 @@ fn has_manifest(dir: &Path) -> bool {
 
 pub(crate) fn workspace_manifest_paths(current_dir: &Path) -> Result<Vec<PathBuf>, CommandError> {
     let root_manifest_text = read_manifest(current_dir, Path::new("Cargo.toml"))?;
-    workspace_manifest_paths_checked(current_dir, &root_manifest_text, &mut |_, _| Ok(()))
+    workspace_manifest_paths_checked(current_dir, &root_manifest_text, true, &mut |_, _| Ok(()))
 }
 
 pub(super) fn workspace_manifest_paths_checked(
     current_dir: &Path,
     root_manifest_text: &str,
+    prune_generated: bool,
     visit: &mut dyn FnMut(&Path, usize) -> io::Result<()>,
 ) -> Result<Vec<PathBuf>, CommandError> {
     let (mut paths, search_roots) = workspace_manifest_selection(root_manifest_text)?;
@@ -228,9 +229,16 @@ pub(super) fn workspace_manifest_paths_checked(
                 &root,
                 current_dir,
                 &mut paths,
-                &mut |path| path.file_name().is_some_and(|name| name == "Cargo.toml"),
+                &mut |path| {
+                    path.file_name().is_some_and(|name| {
+                        name == "Cargo.toml"
+                            || (!prune_generated
+                                && name.as_encoded_bytes().eq_ignore_ascii_case(b"Cargo.toml"))
+                    })
+                },
                 &mut BTreeSet::new(),
                 visit,
+                prune_generated,
             )
             .map_err(CommandError::Io)?;
         }
@@ -325,6 +333,7 @@ where
         include_file,
         &mut BTreeSet::new(),
         &mut |_, _| Ok(()),
+        true,
     )
 }
 
@@ -335,6 +344,7 @@ fn collect_confined_files<F>(
     include_file: &mut F,
     ancestors: &mut BTreeSet<PathBuf>,
     visit: &mut dyn FnMut(&Path, usize) -> io::Result<()>,
+    prune_generated: bool,
 ) -> io::Result<()>
 where
     F: FnMut(&Path) -> bool,
@@ -351,16 +361,25 @@ where
         let entry = entry?;
         let path = entry.path();
         visit(&path, ancestors.len())?;
-        if path
-            .file_name()
-            .is_some_and(|name| name == ".git" || name == "target")
+        if prune_generated
+            && path
+                .file_name()
+                .is_some_and(|name| name == ".git" || name == "target")
         {
             continue;
         }
         let kind = entry.file_type()?;
         let is_directory = kind.is_dir() || (kind.is_symlink() && fs::metadata(&path)?.is_dir());
         if is_directory {
-            collect_confined_files(&path, repo_root, paths, include_file, ancestors, visit)?;
+            collect_confined_files(
+                &path,
+                repo_root,
+                paths,
+                include_file,
+                ancestors,
+                visit,
+                prune_generated,
+            )?;
         } else if (*include_file)(&path) {
             paths.insert(
                 path.strip_prefix(repo_root)

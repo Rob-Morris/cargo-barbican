@@ -428,6 +428,52 @@ pub enum WorkspaceManifestMembership {
     Unclaimed,
 }
 
+/// Return exact exclusions that do not overlap a literal workspace member.
+/// Callers still need to follow path dependencies into excluded directories.
+pub fn parse_workspace_excluded_manifest_paths(
+    manifest_path: &str,
+    text: &str,
+) -> Result<Vec<std::path::PathBuf>, CargoManifestError> {
+    let root: Value = toml::from_str(text).map_err(CargoManifestError::Parse)?;
+    let Some(workspace) = workspace_table(manifest_path, &root)? else {
+        return Ok(Vec::new());
+    };
+    let members = workspace_path_patterns(manifest_path, workspace, "members")?;
+    for member in &members {
+        if member
+            .split('/')
+            .any(|part| part.starts_with('.') && contains_glob_metacharacter(part))
+        {
+            return Err(CargoManifestError::InvalidWorkspaceMemberPath {
+                manifest_path: manifest_path.to_owned(),
+                member: member.clone(),
+            });
+        }
+    }
+    let exclusions = workspace_path_strings(manifest_path, workspace, "exclude")?;
+    if members.iter().any(|member| {
+        member
+            .split('/')
+            .skip_while(|part| !contains_glob_metacharacter(part))
+            .nth(1)
+            .is_some()
+    }) {
+        // Cargo can preserve a literal suffix's spelling across glob expansion.
+        // A case-insensitive filesystem can then resolve an excluded alias.
+        return Ok(Vec::new());
+    }
+    Ok(exclusions
+        .into_iter()
+        .filter_map(normalise_workspace_path_pattern)
+        .filter(|path| {
+            !members
+                .iter()
+                .any(|member| Path::new(path).starts_with(member))
+        })
+        .map(|path| Path::new(&path).join("Cargo.toml"))
+        .collect())
+}
+
 /// Classifies an ancestor workspace's explicit relationship to a child
 /// manifest during malformed-manifest fallback. Exclusions take precedence.
 pub fn classify_workspace_manifest_membership(
@@ -472,6 +518,24 @@ fn workspace_path_patterns(
     workspace: &toml::map::Map<String, Value>,
     key: &'static str,
 ) -> Result<Vec<String>, CargoManifestError> {
+    workspace_path_strings(manifest_path, workspace, key)?
+        .into_iter()
+        .map(|value| {
+            normalise_workspace_path_pattern(value).ok_or_else(|| {
+                CargoManifestError::InvalidWorkspacePaths {
+                    manifest_path: manifest_path.to_owned(),
+                    key,
+                }
+            })
+        })
+        .collect()
+}
+
+fn workspace_path_strings<'a>(
+    manifest_path: &str,
+    workspace: &'a toml::map::Map<String, Value>,
+    key: &'static str,
+) -> Result<Vec<&'a str>, CargoManifestError> {
     let Some(value) = workspace.get(key) else {
         return Ok(Vec::new());
     };
@@ -486,7 +550,6 @@ fn workspace_path_patterns(
         .map(|value| {
             value
                 .as_str()
-                .and_then(normalise_workspace_path_pattern)
                 .ok_or_else(|| CargoManifestError::InvalidWorkspacePaths {
                     manifest_path: manifest_path.to_owned(),
                     key,
