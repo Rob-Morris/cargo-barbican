@@ -253,6 +253,17 @@ pub(crate) fn run<S: AsRef<OsStr>>(
     environment: &BTreeMap<OsString, OsString>,
     budget: &Budget,
 ) -> Result<ProcessOutput> {
+    run_with_input(executable, args, cwd, environment, budget, Stdio::null())
+}
+
+pub(crate) fn run_with_input<S: AsRef<OsStr>>(
+    executable: &Executable,
+    args: &[S],
+    cwd: &Path,
+    environment: &BTreeMap<OsString, OsString>,
+    budget: &Budget,
+    input: Stdio,
+) -> Result<ProcessOutput> {
     executable.recheck(budget)?;
     budget.check()?;
     for ancestor in cwd.ancestors() {
@@ -274,7 +285,7 @@ pub(crate) fn run<S: AsRef<OsStr>>(
         .current_dir(cwd)
         .env_clear()
         .envs(environment)
-        .stdin(Stdio::null())
+        .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)

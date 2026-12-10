@@ -819,6 +819,19 @@ cargo-barbican --repo ROOT gatehouse compare --base-ref COMMIT --policy-dir DIR
     when the process can report it. It can arrive after the JSON has been
     written. A missing report is failed evidence.
 
+cargo-barbican --repo ROOT gatehouse update-preview CRATE@VERSION [--from VERSION]
+    --base-ref COMMIT --policy-dir DIR --toolchain-bin DIR --cargo-home DIR
+    --cargo-deny FILE [--cargo-audit FILE] [--git FILE] [--ioc] [--format text|json]
+    Stage the exact committed workspace, validate its inputs before Cargo,
+    resolve one crates.io update under existing manifest requirements, and
+    compare the resulting graph with the captured baseline. Supply a protected
+    advisory database in the selected Cargo home. Registry resolution and
+    archive acquisition use separate private storage, followed by frozen
+    metadata and the existing protected comparison. Ambiguous selection,
+    unsupported inputs and incomplete archive evidence fail closed. The
+    caller's worktree and Cargo home stay untouched. The report includes the
+    full proposed lockfile diff. The workflow performs no build or apply.
+
 cargo barbican gatehouse pre-release
     Run the standard pre-release supply-chain workflow over the current Rust
     workspace. The workflow is fail-fast and runs, in order:
@@ -1618,6 +1631,18 @@ Each stage has `id`, `status` and `reason` strings. Stage status may also be
 exit status to handle a reason it does not recognise. Ordinary failures retain
 the first blocking status even when independent stages complete. Cancellation
 stops further work.
+
+### Gatehouse update preview schema 1
+
+`gatehouse update-preview --format json` uses the comparison fields and exit
+contract with `operation` equal to `gatehouse-update-preview`. It inserts
+`resolution` and `archives` before `metadata`. The `preview` object carries
+`requested`, `selected_from`, `lockfile_changed` and `lockfile_diff`. The
+diff is empty for an unchanged result. Unavailable observations are null.
+`candidate.lock_sha256` binds the proposed bytes checked by comparison.
+`coverage.cargo_cache_source_bytes` becomes `verified_locked_archive_digests`
+after every resolved registry archive matches its lockfile checksum. The
+result never grants execution authorization.
 
 | Field | Values |
 | --- | --- |

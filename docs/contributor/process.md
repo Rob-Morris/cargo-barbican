@@ -187,17 +187,26 @@ comparison before metadata. Barbican evaluates release age under its approved
 policy. The harness checks cancellation and explicitly required IOC. The local
 installation receipt is fixture data. CI runs the journey on
 macOS ARM64 and Linux x86-64 to collect separate evidence for those routes.
+The same native harness exercises update preview from an empty dependency
+cache. It checks an exact allowed update, transitive lockfile movement, early
+refusals, advisory scanner selection and an authored build marker outside the
+private staging tree.
 
 Run `python3 -B scripts/verify-native-rust-matrix.py` on macOS ARM64 and GNU
 Linux x86-64 to qualify every exact row in the
 [evaluator table](../../crates/cargo-barbican/src/native_rust_evaluators.json).
 The driver authenticates and installs each official Cargo, rustc and target
-standard library into a temporary prefix, then runs comparison and Cargo-tool
-qualification with those physical executables. The job log records the host,
-release, component and executable digests, version probes and route outcome.
+standard library into a temporary prefix, then runs ordinary inventory, comparison
+and Cargo-tool qualification with those physical executables. CI and pre-tag
+rehearsal split alternating table rows between two independent runners per host
+(`--shard 1` and `--shard 2`). The first also runs the dogfooded gate and
+adoption journey. All lanes on both hosts must pass native verification. A tag
+build runs one lane per host with the default Cargo-tool journey after exact-source
+rehearsal. The job log records the host, release, component and executable
+digests, version probes and route outcome.
 The checker, test executables and scanners use the repository compiler.
-For a single row, provision the evaluator under an owned scratch directory and
-run both journeys from the checkout:
+For a quick scanner check of one row, provision the evaluator under an owned
+scratch directory and run the comparison and Cargo-tool journeys:
 
 ```sh
 export BARBICAN_TEST_EVALUATOR_RELEASE=1.97.1
@@ -208,9 +217,10 @@ python3 -B scripts/verify-native-comparison.py && sh scripts/verify-cargo-tools.
 ```
 
 The two variables select the evaluator only in the qualification harness.
-Without them, standalone journeys use the installed 1.95.0 fixture. Record both
-native hosts and both routes before releasing a new row. Rust distribution
-intake and upstream security support have independent scopes.
+Without them, standalone journeys use the installed 1.95.0 fixture. Before
+releasing a new row, use the full matrix to verify ordinary inventory,
+comparison and Cargo tools on both native hosts. Rust distribution intake
+and upstream security support have independent scopes.
 
 The real nextest journey uses `sh scripts/verify-nextest.sh`, which pins the
 reviewed minimal-feature 0.9.146 route and exports

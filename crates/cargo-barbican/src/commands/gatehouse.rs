@@ -41,7 +41,9 @@ where
     R: CommandRunner + ?Sized,
 {
     match command {
-        GatehouseCommand::Compare(_) => unreachable!("compare dispatches before Cargo discovery"),
+        GatehouseCommand::Compare(_) | GatehouseCommand::UpdatePreview(_) => {
+            unreachable!("protected Gatehouse commands dispatch before Cargo discovery")
+        }
         GatehouseCommand::RePin { base_ref, base_dir } => super::pin_refresh::run_re_pin(
             base_ref.as_deref(),
             base_dir.as_deref(),

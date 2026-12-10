@@ -30,6 +30,14 @@ pub(super) struct Identity {
 
 impl Inputs {
     pub fn candidate(root: &Path, budget: &Budget) -> Result<Self> {
+        Self::candidate_with_scope(root, budget, false)
+    }
+
+    pub fn preview(root: &Path, budget: &Budget) -> Result<Self> {
+        Self::candidate_with_scope(root, budget, true)
+    }
+
+    fn candidate_with_scope(root: &Path, budget: &Budget, preview: bool) -> Result<Self> {
         for ancestor in root.ancestors().skip(1) {
             budget.check()?;
             match std::fs::symlink_metadata(ancestor.join("Cargo.toml")) {
@@ -54,7 +62,7 @@ impl Inputs {
             },
         )
         .map_err(err)?;
-        Self::read(paths.into_iter().collect(), |path| {
+        Self::read(paths.into_iter().collect(), preview, |path| {
             let bytes = read_optional(root, path, budget)?;
             if let Some(bytes) = &bytes {
                 budget.materialise(bytes.len() as u64)?;
@@ -88,11 +96,12 @@ impl Inputs {
         )
         .map_err(err)?;
         paths.extend(git.manifest_paths(commit, &search_roots)?);
-        Self::read(paths, |path| git.file(commit, path))
+        Self::read(paths, false, |path| git.file(commit, path))
     }
 
     fn read(
         mut paths: BTreeSet<PathBuf>,
+        preview: bool,
         mut read: impl FnMut(&Path) -> Result<Option<Vec<u8>>>,
     ) -> Result<Self> {
         let lock_bytes = read(Path::new("Cargo.lock"))?.ok_or("missing required Cargo.lock")?;
@@ -112,6 +121,12 @@ impl Inputs {
             );
         }
         for package in lock.packages() {
+            if preview && package.source.is_some() && !package.is_crates_io() {
+                return Err(format!(
+                    "update preview supports only crates.io and in-tree local packages; unsupported source for {}",
+                    package.exact_spec()
+                ));
+            }
             if let Some(source) = &package.source
                 && !package.is_crates_io()
                 && barbican::GitSourceIdentity::from_locked_source(source).is_err()
@@ -185,7 +200,8 @@ impl Inputs {
             let package =
                 barbican::parse_manifest_package_identity(name, text, workspace_version.as_deref())
                     .map_err(err)?;
-            if !excluded.contains(path)
+            if preview
+                || !excluded.contains(path)
                 || package.is_none()
                 || package.as_ref().is_some_and(|package| {
                     locked_local.contains(&(package.name(), package.version()))
@@ -220,7 +236,7 @@ impl Inputs {
                         .filter_map(|dir| paths.get(&dir.join("Cargo.toml")))
                         .map(PathBuf::as_path),
                 );
-                pending.extend(check_manifest_sources(path, text, &paths)?);
+                pending.extend(check_manifest_sources(path, text, &paths, preview)?);
             }
         }
         for package in lock.packages().iter().filter(|p| p.source.is_none()) {
@@ -252,6 +268,7 @@ fn check_manifest_sources<'a>(
     path: &Path,
     text: &str,
     captured: &'a BTreeSet<PathBuf>,
+    preview: bool,
 ) -> Result<Vec<&'a Path>> {
     use serde_json::Value;
 
@@ -262,7 +279,7 @@ fn check_manifest_sources<'a>(
             path.display()
         ));
     }
-    let check_path = |value: &str| {
+    let confined_path = |value: &str| {
         let mut resolved = path.parent().unwrap_or(Path::new("")).to_owned();
         let mut descended = false;
         for component in Path::new(value).components() {
@@ -281,6 +298,10 @@ fn check_manifest_sources<'a>(
                 }
             }
         }
+        Ok(resolved)
+    };
+    let check_path = |value: &str| {
+        let resolved = confined_path(value)?;
         captured
             .get(&resolved.join("Cargo.toml"))
             .map(PathBuf::as_path)
@@ -291,6 +312,35 @@ fn check_manifest_sources<'a>(
                 )
             })
     };
+    if preview {
+        if root.get("patch").is_some() {
+            return Err(format!(
+                "manifest patches in {} are outside update preview scope",
+                path.display()
+            ));
+        }
+        let package_paths = ["build", "readme", "license-file"]
+            .into_iter()
+            .flat_map(|key| {
+                [root.get("package"), root.pointer("/workspace/package")]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(move |owner| owner.get(key))
+            });
+        let target_paths = root
+            .get("lib")
+            .into_iter()
+            .chain(
+                ["bin", "example", "test", "bench"]
+                    .into_iter()
+                    .filter_map(|key| root.get(key).and_then(Value::as_array))
+                    .flatten(),
+            )
+            .filter_map(|target| target.get("path"));
+        for value in package_paths.chain(target_paths).filter_map(Value::as_str) {
+            confined_path(value)?;
+        }
+    }
     let mut referenced = Vec::new();
     if let Some(workspace) = root.pointer("/package/workspace").and_then(Value::as_str) {
         referenced.push(check_path(workspace)?);
@@ -334,6 +384,12 @@ fn check_manifest_sources<'a>(
                 referenced.push(check_path(local)?);
             }
             if let Some(git) = entry.get("git").and_then(Value::as_str) {
+                if preview {
+                    return Err(format!(
+                        "Git dependency in {} is outside update preview scope",
+                        path.display()
+                    ));
+                }
                 let rev = entry
                     .get("rev")
                     .and_then(Value::as_str)
@@ -370,17 +426,21 @@ mod tests {
                 "legacy [project]",
             ),
         ] {
-            let result = Inputs::read(BTreeSet::from([PathBuf::from("Cargo.toml")]), |path| {
-                Ok(Some(
-                    if path == Path::new("Cargo.lock") {
-                        &lock
-                    } else {
-                        &manifest
-                    }
-                    .as_bytes()
-                    .to_vec(),
-                ))
-            });
+            let result = Inputs::read(
+                BTreeSet::from([PathBuf::from("Cargo.toml")]),
+                false,
+                |path| {
+                    Ok(Some(
+                        if path == Path::new("Cargo.lock") {
+                            &lock
+                        } else {
+                            &manifest
+                        }
+                        .as_bytes()
+                        .to_vec(),
+                    ))
+                },
+            );
             assert!(result.err().unwrap().contains(diagnostic));
         }
     }
@@ -400,7 +460,7 @@ mod tests {
                 (PathBuf::from("crates/app/Cargo.toml"), app),
                 (PathBuf::from("crates/fixture/Cargo.toml"), fixture),
             ]);
-            Inputs::read(captured.keys().cloned().collect(), |path| {
+            Inputs::read(captured.keys().cloned().collect(), false, |path| {
                 let text = if path == Path::new("Cargo.lock") {
                     Some(lock)
                 } else {
@@ -524,17 +584,21 @@ mod tests {
         let package = "[package]\nname='root'\nversion='1.0.0'\n";
         let lock = "version=4\n[[package]]\nname='root'\nversion='1.0.0'\n";
         let read = |manifest: &str, lock: &str| {
-            Inputs::read(BTreeSet::from([PathBuf::from("Cargo.toml")]), |path| {
-                Ok(Some(
-                    if path == Path::new("Cargo.lock") {
-                        lock
-                    } else {
-                        manifest
-                    }
-                    .as_bytes()
-                    .to_vec(),
-                ))
-            })
+            Inputs::read(
+                BTreeSet::from([PathBuf::from("Cargo.toml")]),
+                false,
+                |path| {
+                    Ok(Some(
+                        if path == Path::new("Cargo.lock") {
+                            lock
+                        } else {
+                            manifest
+                        }
+                        .as_bytes()
+                        .to_vec(),
+                    ))
+                },
+            )
         };
         for section in [
             "dependencies",

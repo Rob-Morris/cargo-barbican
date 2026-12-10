@@ -178,6 +178,7 @@ where
         workspace_degradation_reason,
         super::loaders::ManifestSource::Checkout,
         runner,
+        None,
         now,
         stdout,
         stderr,
@@ -185,12 +186,14 @@ where
     .exit_code())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run_audit_outcome<R>(
     output_format: AuditOutputFormat,
     current_dir: &Path,
     workspace_degradation_reason: Option<&str>,
     manifests: super::loaders::ManifestSource<'_>,
     runner: &R,
+    scratch_parent: Option<&Path>,
     now: OffsetDateTime,
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
@@ -243,7 +246,11 @@ where
     let licenses_posture = explicit_policy.licenses_posture;
     let native_ignores = load_native_delegated_ignores(current_dir)?;
     let uses_cargo_audit = explicit_policy.uses_cargo_audit();
-    let scratch = ScratchDir::create("cargo-barbican-audit", false).map_err(CommandError::Io)?;
+    let scratch = match scratch_parent {
+        Some(parent) => ScratchDir::create_in(parent, "cargo-barbican-audit", false),
+        None => ScratchDir::create("cargo-barbican-audit", false),
+    }
+    .map_err(CommandError::Io)?;
     if ensure_delegate_available(
         runner,
         Delegate::CargoDeny,

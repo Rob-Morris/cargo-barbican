@@ -9,12 +9,13 @@ use crate::controlled_process::{
 };
 use serde_json::{Value, json};
 use std::cell::OnceCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io;
+use std::io::{self, Seek, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
 
 type Environment = BTreeMap<OsString, OsString>;
 type RunnerResult<T> = std::result::Result<T, RunnerError>;
@@ -72,6 +73,10 @@ impl<'a> ExactGit<'a> {
     }
 
     fn read(&self, args: &[&str]) -> Result<Vec<u8>> {
+        self.read_with_input(args, Stdio::null())
+    }
+
+    fn read_with_input(&self, args: &[&str], input: Stdio) -> Result<Vec<u8>> {
         let mut argv: Vec<OsString> = [
             "--no-replace-objects",
             "--no-lazy-fetch",
@@ -97,7 +102,8 @@ impl<'a> ExactGit<'a> {
         .into_iter()
         .map(|(k, v)| (k.into(), v.into()))
         .collect();
-        let output = process::run(&self.git, &argv, Path::new("/"), &env, self.budget)?;
+        let output =
+            process::run_with_input(&self.git, &argv, Path::new("/"), &env, self.budget, input)?;
         success(output, "reading the local Git baseline")
     }
 
@@ -198,6 +204,114 @@ impl<'a> ExactGit<'a> {
         }
         self.read(&["cat-file", "blob", fields[2]]).map(Some)
     }
+
+    pub(super) fn materialise(&self, commit: &str, destination: &Path) -> Result<()> {
+        let tree = self.read(&["ls-tree", "-rlz", "--full-tree", commit])?;
+        let mut directories = BTreeSet::new();
+        let mut batch = Vec::new();
+        let mut batch_bytes = 0;
+        let input_path = destination
+            .parent()
+            .ok_or("preview workspace lacks private parent")?
+            .join("git-objects");
+        for entry in tree
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+        {
+            let entry = std::str::from_utf8(entry).map_err(process::err)?;
+            let (header, name) = entry.split_once('\t').ok_or("invalid Git tree entry")?;
+            let fields: Vec<_> = header.split_ascii_whitespace().collect();
+            let ["100644" | "100755", "blob", object, size] = fields.as_slice() else {
+                return Err(format!(
+                    "update preview requires regular tracked files; unsupported Git entry {name:?}"
+                ));
+            };
+            if !full_object_id(object) {
+                return Err("invalid Git blob identity".into());
+            }
+            let size: u64 = size.parse().map_err(process::err)?;
+            // Include the batch header and separator in the controlled subprocess stream limit.
+            let encoded = size
+                .checked_add(128)
+                .filter(|size| *size <= process::STREAM_LIMIT)
+                .ok_or_else(|| {
+                    format!("tracked update preview file exceeds the Git capture limit: {name:?}")
+                })?;
+            if batch_bytes + encoded > process::STREAM_LIMIT {
+                self.write_blob_batch(&batch, destination, &input_path)?;
+                batch.clear();
+                batch_bytes = 0;
+            }
+
+            let relative = crate::verified_source::safe_relative(name)?;
+            if name
+                .split('/')
+                .any(|part| part.eq_ignore_ascii_case(".git"))
+            {
+                return Err(format!("invalid update preview path {name:?}"));
+            }
+            let mut parent = PathBuf::new();
+            for component in relative
+                .parent()
+                .expect("relative file has a parent")
+                .components()
+            {
+                parent.push(component);
+                if directories.insert(parent.clone()) {
+                    self.budget.materialise(0)?;
+                    // Native file systems may equate distinct Git spellings.
+                    fs::create_dir(destination.join(&parent)).map_err(|e| {
+                        format!("cannot materialise exact Git directory {:?}: {e}", parent)
+                    })?;
+                }
+            }
+            batch.push((name, *object, size));
+            batch_bytes += encoded;
+        }
+        if !batch.is_empty() {
+            self.write_blob_batch(&batch, destination, &input_path)?;
+        }
+        Ok(())
+    }
+
+    fn write_blob_batch(
+        &self,
+        entries: &[(&str, &str, u64)],
+        destination: &Path,
+        input_path: &Path,
+    ) -> Result<()> {
+        let mut input = fs::OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(input_path)
+            .map_err(process::err)?;
+        for (_, object, _) in entries {
+            writeln!(input, "{object}").map_err(process::err)?;
+        }
+        input.rewind().map_err(process::err)?;
+        // The open file supplies stdin without leaving a path for later consumers.
+        fs::remove_file(input_path).map_err(process::err)?;
+        let output = self.read_with_input(&["cat-file", "--batch"], Stdio::from(input))?;
+        let mut remainder = output.as_slice();
+        for (name, object, size) in entries {
+            let header = format!("{object} blob {size}\n");
+            let bytes = remainder
+                .strip_prefix(header.as_bytes())
+                .ok_or("unexpected Git blob response")?;
+            let (contents, tail) = bytes
+                .split_at_checked(*size as usize)
+                .ok_or("truncated Git blob response")?;
+            remainder = tail
+                .strip_prefix(b"\n")
+                .ok_or("missing Git blob separator")?;
+            crate::verified_source::write_source(destination, name, 0o600, contents, self.budget)?;
+        }
+        if !remainder.is_empty() {
+            return Err("unexpected trailing Git blob response".into());
+        }
+        Ok(())
+    }
 }
 
 fn baseline_manifest_paths(tree: &[u8]) -> Result<Vec<PathBuf>> {
@@ -229,7 +343,7 @@ fn baseline_manifest_paths(tree: &[u8]) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn require_physical_selection(path: &Path, repo: &Path) -> Result<()> {
+pub(super) fn require_physical_selection(path: &Path, repo: &Path) -> Result<()> {
     if !path.is_absolute()
         || path.starts_with(repo)
         || fs::canonicalize(path).map_err(process::err)? != path
@@ -239,7 +353,7 @@ fn require_physical_selection(path: &Path, repo: &Path) -> Result<()> {
     Ok(())
 }
 
-fn external_directory(path: &Path, repo: &Path) -> Result<PathBuf> {
+pub(super) fn external_directory(path: &Path, repo: &Path) -> Result<PathBuf> {
     if !path.is_absolute()
         || path.starts_with(repo)
         || path.components().any(|c| c == Component::ParentDir)
@@ -405,6 +519,9 @@ impl<'a> Evaluation<'a> {
             scratch.join("target").into_os_string(),
         );
         environment.insert("RUSTUP_AUTO_INSTALL".into(), "0".into());
+        environment.insert("TMPDIR".into(), scratch.as_os_str().to_owned());
+        environment.insert("GIT_NO_LAZY_FETCH".into(), "1".into());
+        environment.insert("GIT_ALLOW_PROTOCOL".into(), "".into());
         environment.insert(
             "PATH".into(),
             std::env::join_paths([
@@ -504,6 +621,63 @@ impl<'a> Evaluation<'a> {
         self.budget.check()?;
         if cwd != self.repo {
             return Err("comparison runner received a different workspace root".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn resolve_preview(
+        &self,
+        current: &barbican::ExactCrateSpec,
+        version: &str,
+    ) -> Result<()> {
+        let package_id = format!("{}#{current}", barbican::CRATES_IO_SOURCE);
+        self.run_preview_cargo(&[
+            "update",
+            "--workspace",
+            "-p",
+            &package_id,
+            "--precise",
+            version,
+        ])
+    }
+
+    pub(super) fn fetch_preview(&self) -> Result<()> {
+        self.run_preview_cargo(&["fetch", "--locked"])
+    }
+
+    pub(super) fn bind_candidate(mut self, candidate: &'a Inputs) -> Self {
+        self.candidate = candidate;
+        self
+    }
+
+    fn run_preview_cargo(&self, command: &[&str]) -> Result<()> {
+        self.check_dispatch_inputs()?;
+        self.rustc.recheck(self.budget)?;
+        let mut environment = self.environment.clone();
+        environment.insert("CARGO_NET_OFFLINE".into(), "false".into());
+        environment.insert(
+            "CARGO_REGISTRIES_CRATES_IO_PROTOCOL".into(),
+            "sparse".into(),
+        );
+        let mut args: Vec<OsString> = command.iter().map(Into::into).collect();
+        args.extend(
+            [
+                "--config",
+                "unstable.json-target-spec=false",
+                "--manifest-path",
+            ]
+            .map(OsString::from),
+        );
+        args.push(self.repo.join("Cargo.toml").into_os_string());
+        let output = process::run(&self.cargo, &args, &self.scratch, &environment, self.budget)?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr);
+            return Err(format!(
+                "Cargo {} failed ({}): {}",
+                command[0],
+                output.status,
+                &detail[..detail.floor_char_boundary(4096)]
+            ));
         }
         Ok(())
     }
@@ -627,10 +801,15 @@ impl Evaluation<'_> {
                     .and_then(Value::as_str)
                     .is_some_and(|level| level.eq_ignore_ascii_case("error"))
             {
-                return Err(
-                    "cargo-deny reported an operational error; scanner coverage is unavailable"
-                        .into(),
-                );
+                let detail = record
+                    .pointer("/fields/message")
+                    .and_then(Value::as_str)
+                    .or_else(|| record.get("message").and_then(Value::as_str))
+                    .unwrap_or("no diagnostic message");
+                return Err(format!(
+                    "cargo-deny reported an operational error; scanner coverage is unavailable: {}",
+                    &detail[..detail.floor_char_boundary(4096)]
+                ));
             }
         }
         let _ = self.scanner_graph.set(json!(graph));

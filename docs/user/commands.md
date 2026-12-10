@@ -30,6 +30,7 @@ For exact parser rules and behaviour contracts, see
 | `cargo barbican pin refresh` | Policy management | Copy changed registry pin facts into existing families, withdraw old grants and reopen review as PENDING. |
 | `cargo barbican gatehouse policy-check` | Workflow gate | Check toolchain, direct coverage, audit and strict reviewed pins without workspace build/test. |
 | `cargo-barbican gatehouse compare` | Pre-build workflow | Compare a locked dependency update against an exact commit under separately approved policy. [Setup and conformance](comparison.md). |
+| `cargo-barbican gatehouse update-preview` | Pre-build workflow | Resolve one exact crates.io update in a private copy of a commit, report the full lockfile change, and run protected comparison. [Preview an exact update](comparison.md#preview-an-exact-update). |
 | `cargo barbican gatehouse re-pin` | Workflow | Check each moved registry target against an explicit baseline, run age/assessment, then refresh without completing review. |
 | `cargo barbican pin exception` | Policy management | Scaffold a governed, checksum-bound acceptance of a RustSec advisory finding. |
 | `cargo barbican pin check` | Base policy gate | Enforce reviewed-target policy. |

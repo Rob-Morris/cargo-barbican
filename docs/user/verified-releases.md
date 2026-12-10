@@ -17,7 +17,7 @@ gh api --hostname github.com -H 'Accept: application/vnd.github.raw+json' \
   'repos/Rob-Morris/cargo-barbican/contents/scripts/install-barbican.sh?ref=383f8442e2e8e22c95c6a43094680f5dd13d9057' \
   > "$bootstrap/install-barbican.sh"
 # Review the downloaded pinned source before continuing.
-version=0.50.0
+version=0.51.0
 mkdir -p "$HOME/.local/barbican"
 sh "$bootstrap/install-barbican.sh" --version "$version" --install-dir "$HOME/.local/barbican/$version"
 "$HOME/.local/barbican/$version/bin/cargo-barbican" --version

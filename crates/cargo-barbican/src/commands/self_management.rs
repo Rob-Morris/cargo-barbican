@@ -101,6 +101,7 @@ fn is_gate(command: &Command) -> bool {
             }
             | Command::Gatehouse {
                 command: GatehouseCommand::Compare(_)
+                    | GatehouseCommand::UpdatePreview(_)
                     | GatehouseCommand::PolicyCheck { .. }
                     | GatehouseCommand::PreRelease { .. }
             }

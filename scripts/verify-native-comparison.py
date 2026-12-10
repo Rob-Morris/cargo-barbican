@@ -324,6 +324,131 @@ def check_unavailable_ioc(adapter, workspace, base, environment):
         cache.rmdir()
 
 
+def check_update_preview(binary, root, env, setup):
+    git = setup["git"]
+    marker = root / "preview-build-ran"
+
+    def commit(workspace):
+        (workspace / "build.rs").write_text(
+            f'fn main() {{ std::fs::write({json.dumps(str(marker))}, b"fixture").unwrap(); }}\n',
+            encoding="utf-8",
+        )
+        run([git, "add", "."], workspace, env)
+        run([git, "-c", "core.hooksPath=/dev/null", "commit", "--quiet", "-m", "Preview baseline"], workspace, env)
+        return run([git, "rev-parse", "HEAD"], workspace, env, capture=True).strip()
+
+    def preview(workspace, baseline, target, expected, *options, advisory_home=None):
+        before = (workspace / "Cargo.lock").read_bytes()
+        status = run([git, "status", "--porcelain"], workspace, env, capture=True)
+        result = subprocess.run([
+            binary, "--repo", workspace, "--data-dir", root / "data", "--cache-dir", root / "cache",
+            "gatehouse", "update-preview", target, "--base-ref", baseline, "--format", "json",
+            "--policy-dir", workspace.with_name(workspace.name + "-approved"),
+            "--git", git, "--toolchain-bin", setup["toolchain"], "--cargo-home", advisory_home or setup["cargo_home"],
+            "--cargo-deny", setup["deny"], "--cargo-audit", setup["audit"], *options,
+        ], cwd=root, env={**env, "TMPDIR": str(workspace)}, capture_output=True, text=True, timeout=190)
+        report = json.loads(result.stdout)
+        if (report["operation"] != "gatehouse-update-preview" or report["outcome"] != expected
+                or result.returncode != (0 if expected == "passed" else 1)
+                or report["coverage"]["execution_authorized"] is not False
+                or (workspace / "Cargo.lock").read_bytes() != before
+                or run([git, "status", "--porcelain"], workspace, env, capture=True) != status
+                or marker.exists() or (workspace / "target").exists()):
+            raise SystemExit(f"unexpected update-preview contract: {result.stdout}\n{result.stderr}")
+        return report, {stage["id"]: stage["status"] for stage in report["stages"]}
+
+    allowed, _ = write_fixture(root, "preview-allowed", 0, git, env, setup["release"])
+    write_dependency(allowed, "1.0.17")
+    baseline = commit(allowed)
+    # Working-tree changes are not preview inputs.
+    (allowed / "Cargo.toml").write_text("uncommitted fixture text\n", encoding="utf-8")
+    report, stages = preview(allowed, baseline, "itoa@1.0.18", "passed", "--from", "1.0.17", "--ioc")
+    diff = report["preview"]["lockfile_diff"]
+    if ('-version = "1.0.17"' not in diff or '+version = "1.0.18"' not in diff
+            or report["preview"]["lockfile_changed"] is not True or report["baseline"]["commit"] != baseline
+            or report["candidate"]["lock_sha256"] == report["baseline"]["inputs"]["lock_sha256"]
+            or report["coverage"]["cargo_cache_source_bytes"] != "verified_locked_archive_digests"
+            or any(stages[stage] != "passed" for stage in ("resolution", "archives", "metadata", "ioc", "custody"))):
+        raise SystemExit(f"preview did not compare exact resolved bytes: {report}")
+
+    unchanged, stages = preview(allowed, baseline, "itoa@1.0.17", "rejected")
+    if (unchanged["preview"]["lockfile_changed"] is not False or unchanged["preview"]["lockfile_diff"] != ""
+            or stages["resolution"] != "passed" or stages["pins"] != "rejected"):
+        raise SystemExit(f"expected no change with an independent pin rejection: {unchanged}")
+    _, missing = preview(allowed, "0" * 40, "itoa@1.0.18", "unavailable")
+    if missing["baseline"] != "unavailable" or missing["evaluator"] != "skipped":
+        raise SystemExit("preview requires the exact available baseline before evaluator setup")
+
+    audit_only, _ = write_fixture(root, "preview-audit-only", 0, git, env, setup["release"])
+    for folder in (audit_only, audit_only.with_name(audit_only.name + "-approved")):
+        policy = folder / "barbican.toml"
+        policy.write_text(policy.read_text(encoding="utf-8").replace('lockfile_scanner = "both"', 'lockfile_scanner = "cargo-audit"')
+                          + '\n[delegates.cargo_deny]\nchecks = ["bans", "sources", "licenses"]\n', encoding="utf-8")
+    write_dependency(audit_only, "1.0.17")
+    audit_home = root / "audit-only-home"
+    shutil.copytree(setup["cargo_home"] / "advisory-db", audit_home / "advisory-db")
+    _, stages = preview(audit_only, commit(audit_only), "itoa@1.0.18", "passed", advisory_home=audit_home)
+    if stages["audit"] != "passed" or (audit_home / "advisory-dbs").exists():
+        raise SystemExit("preview unexpectedly required a cargo-deny advisory database")
+
+    young, _ = write_fixture(root, "preview-young", 99_999, git, env, setup["release"])
+    manifest = young / "Cargo.toml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace('itoa = "^1.0.17"', 'cc = "1.2"'), encoding="utf-8")
+    (young / "Cargo.lock").write_text("""version = 4
+
+[[package]]
+name = "cc"
+version = "1.2.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "deec109607ca693028562ed836a5f1c4b8bd77755c4e132fc5ce11b0b6211ae7"
+dependencies = ["shlex"]
+
+[[package]]
+name = "comparison-fixture"
+version = "0.1.0"
+dependencies = ["cc"]
+
+[[package]]
+name = "shlex"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
+""", encoding="utf-8")
+    transitive, rejected = preview(young, commit(young), "cc@1.2.62", "rejected")
+    if (rejected["archives"] != "passed" or rejected["age"] != "rejected"
+            or '+name = "find-msvc-tools"' not in transitive["preview"]["lockfile_diff"]):
+        raise SystemExit("preview lost the required transitive change or an ordinary policy rejection")
+
+    confined, _ = write_fixture(root, "preview-confined", 0, git, env, setup["release"])
+    config = "[net]\noffline = true\n"
+    for path in [confined, confined.with_name(confined.name + "-approved")]:
+        (path / ".cargo/config.toml").write_text(config, encoding="utf-8")
+    _, refused = preview(confined, commit(confined), "itoa@1.0.18", "unavailable")
+    if refused["policy"] != "passed" or refused["evaluator"] != "unavailable" or refused["resolution"] != "skipped":
+        raise SystemExit("preview accepted an unsupported Cargo configuration")
+
+    locked = confined / "Cargo.lock"
+    locked.write_text(locked.read_text(encoding="utf-8").replace('dependencies = ["itoa"]', 'dependencies = ["itoa 1.0.18"]'), encoding="utf-8")
+    with locked.open("a", encoding="utf-8") as stream:
+        stream.write(f'\n[[package]]\nname = "itoa"\nversion = "1.0.17"\n'
+                     'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+                     f'checksum = "{CRATES["1.0.17"]}"\n')
+    duplicate = commit(confined)
+    _, refused = preview(confined, duplicate, "itoa@1.0.18", "unavailable")
+    if refused["resolution"] != "unavailable" or refused["evaluator"] != "skipped":
+        raise SystemExit(f"preview did not refuse an ambiguous locked version before evaluator setup: {refused}")
+    selected, refused = preview(confined, duplicate, "itoa@1.0.18", "unavailable", "--from", "1.0.17")
+    if selected["preview"]["selected_from"] != "itoa@1.0.17" or refused["evaluator"] != "unavailable":
+        raise SystemExit("--from did not select the exact prior locked version")
+
+    with (confined / "Cargo.toml").open("a", encoding="utf-8") as stream:
+        stream.write('external = { path = "../outside" }\n')
+    _, refused = preview(confined, commit(confined), "itoa@1.0.18", "unavailable")
+    if refused["root"] != "unavailable" or refused["evaluator"] != "skipped":
+        raise SystemExit("preview accepted an out-of-tree manifest path")
+    print("Native update-preview qualification: PASS")
+
+
 def main():
     host = HOSTS.get((platform.system(), platform.machine()))
     if not host:
@@ -404,6 +529,9 @@ def main():
         variables = {"installer": ROOT / "scripts/install-barbican.sh", "git": git,
                      "toolchain": toolchain, "cargo_home": cargo_home, "deny": deny,
                      "audit": audit, "python": sys.executable, "host": host, "release": release, **identities}
+        preview_root = root / "update-preview"
+        preview_root.mkdir(mode=0o700)
+        check_update_preview(install / "bin/cargo-barbican", preview_root, env, variables)
         (root / "setup").write_text("".join(f"{name}={shlex.quote(str(value))}\n"
                                             for name, value in variables.items()), encoding="utf-8")
         adapter_environment = {**env, "BARBICAN_TEST_INSTALL_DIR": str(install),

@@ -17,7 +17,11 @@ pub(crate) struct Stage {
 }
 impl Stage {
     pub fn new() -> Result<Self> {
-        let parent = fs::canonicalize(std::env::temp_dir()).map_err(err)?;
+        Self::in_parent(&std::env::temp_dir())
+    }
+
+    pub(crate) fn in_parent(parent: &Path) -> Result<Self> {
+        let parent = fs::canonicalize(parent).map_err(err)?;
         for _ in 0..100 {
             let root = parent.join(format!(
                 "barbican-tool-{}-{}",

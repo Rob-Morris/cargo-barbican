@@ -101,6 +101,45 @@ and with restricted network access. Keep the launcher and build decision in
 trust-controlled workflow code outside the candidate. A saved report records
 the checks that ran at that time.
 
+## Preview an exact update
+
+Use `gatehouse update-preview` when you know the desired crates.io version
+and want Barbican to resolve it before reviewing the resulting graph. Supply
+the same verified checker, exact local Git commit, external policy and
+qualified evaluator as above. The approved policy and records must match that
+commit. Provide a protected Cargo home with the advisory data required by the
+approved policy. Cargo-deny uses `advisory-dbs`, and cargo-audit uses
+`advisory-db`. Barbican
+copies the advisory data and prepares the dependency cache in private storage,
+so the operator needs no preloaded crate archives for this route.
+
+```sh
+"$BARBICAN" --repo "$CHECKOUT" gatehouse update-preview itoa@1.0.18 \
+  --base-ref "$BASE_SHA" --policy-dir "$APPROVED_POLICY" \
+  --toolchain-bin "$TRUSTED_TOOLCHAIN_BIN" \
+  --cargo-home "$ADVISORY_CARGO_HOME" --cargo-deny "$TRUSTED_CARGO_DENY"
+```
+
+Include `--cargo-audit` when the policy requires it. Use `--from VERSION` to
+select the prior locked version when a package appears more than once. The
+requested version must work with the committed manifest requirements.
+
+Preview reads committed files and leaves the checkout, uncommitted edits and
+its Cargo cache intact. It supports crates.io and captured in-tree path
+dependencies. Baselines with tracked links or submodules, Git dependencies,
+alternative registries, source overrides or unqualified Cargo configuration
+are outside this route. The staging area uses the comparison configuration
+rules. Cargo uses the public sparse index and verifies the resolved archives
+before frozen comparison. The comparison still uses the supplied advisory
+data without establishing its freshness. This is controlled process setup.
+Enforce any network or operating-system sandbox separately.
+
+The result names the baseline and proposed lockfile digest, shows the full
+lockfile diff including transitive changes, and reports the comparison verdict.
+An unchanged lockfile is explicit. JSON uses `operation: gatehouse-update-preview`.
+Preview has no build, install or apply step. Use `--ioc` to request the same
+additional locked-source inspection available in comparison.
+
 ## Qualify a consumer runner
 
 The source distribution includes `scripts/verify-comparison-consumer.py` for

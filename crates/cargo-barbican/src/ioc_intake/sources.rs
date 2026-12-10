@@ -166,14 +166,7 @@ pub(crate) fn collect(ctx: &Context, selection: &Selection) -> Result<CollectedR
         input.record(source, &Err(error.clone()))?;
     }
     for (_, (spec, checksum)) in registry {
-        let result = registry_source(
-            &ctx.stores,
-            &ctx.budget,
-            &client,
-            &spec,
-            checksum.as_ref(),
-            &mut scans,
-        );
+        let result = registry_source(ctx, &client, &spec, checksum.as_ref(), &mut scans);
         input.record(
             &RequestedSource::CratesIo {
                 name: spec.crate_name().into(),
@@ -199,7 +192,7 @@ pub(crate) fn collect(ctx: &Context, selection: &Selection) -> Result<CollectedR
     }
     if report.errors.is_empty() {
         for ((url, rev), packages) in git {
-            let stage = Stage::new()?;
+            let stage = ctx.source_stage()?;
             let root = stage.root.join("original");
             if let Err(error) =
                 custody::git_materialise(&url, &rev, &root, &stage.root, &ctx.budget)
@@ -288,13 +281,14 @@ fn locked_git(source: &str) -> Result<(String, String)> {
 }
 
 fn registry_source(
-    stores: &Stores,
-    budget: &Budget,
+    ctx: &Context,
     client: &crate::crates_io_http::UreqCratesIoClient,
     spec: &ExactCrateSpec,
     expected: Option<&Sha256Digest>,
     scans: &mut ScanBudget,
 ) -> Result<Inspection> {
+    let stores = &ctx.stores;
+    let budget = &ctx.budget;
     let original = crate::registry_source::acquire(
         stores,
         budget,
@@ -307,7 +301,7 @@ fn registry_source(
     let marker = original.pending_key;
     let release = original.release;
     let archive = original.archive;
-    let stage = Stage::new()?;
+    let stage = ctx.source_stage()?;
     custody::materialise_crate(
         &stage.root,
         spec,

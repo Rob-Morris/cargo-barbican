@@ -52,6 +52,16 @@ pub(super) struct Report {
     pub checker: Value,
     pub evaluator: Value,
     pub coverage: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<Preview>,
+}
+
+#[derive(Serialize)]
+pub(super) struct Preview {
+    pub requested: String,
+    pub selected_from: Option<String>,
+    pub lockfile_changed: Option<bool>,
+    pub lockfile_diff: Option<String>,
 }
 
 #[derive(Debug)]
@@ -115,12 +125,34 @@ impl Report {
             policy: Value::Null,
             checker: json!({"version":env!("CARGO_PKG_VERSION"), "sha256":null, "configured_version":null,"pin_source":null}),
             evaluator: Value::Null,
+            preview: None,
             coverage: json!({"metadata":null, "scanner":null, "ioc_requested": args.ioc,
                 "registry":"crates.io", "build": "not_performed", "installed_tool_admission":"not_performed", "execution_authorized":false, "assessment":"new_or_changed_locked_identity",
                 "advisory_database":{"source":"operator_provisioned_cache","freshness":"not_established"},
                 "cargo_cache_source_bytes":"operator_provisioned_not_independently_verified",
                 "previously_locked_feature_activation":"not_assessed","mutable_workspace_source":"not_assessed"}),
         }
+    }
+
+    pub fn update_preview(args: &CompareArgs, requested: &str) -> Self {
+        let mut report = Self::new(args);
+        report.operation = "gatehouse-update-preview";
+        report.stages.splice(
+            4..4,
+            ["resolution", "archives"].map(|id| Stage {
+                id,
+                status: Status::Skipped,
+                reason: "prerequisite_failed",
+            }),
+        );
+        report.coverage["cargo_cache_source_bytes"] = json!("not_verified");
+        report.preview = Some(Preview {
+            requested: requested.to_owned(),
+            selected_from: None,
+            lockfile_changed: None,
+            lockfile_diff: None,
+        });
+        report
     }
     fn record(&mut self, id: &str, status: Status, reason: &'static str) {
         let stage = self
@@ -218,6 +250,30 @@ impl Report {
                 writeln!(out).map_err(CommandError::Io)?;
             }
             AuditOutputFormat::Text => {
+                if let Some(preview) = &self.preview {
+                    writeln!(
+                        out,
+                        "Requested: {}",
+                        escape_diagnostic_for_terminal(&preview.requested)
+                    )
+                    .map_err(CommandError::Io)?;
+                    if let Some(commit) = self.baseline["commit"].as_str() {
+                        writeln!(out, "Baseline commit: {commit}").map_err(CommandError::Io)?;
+                    }
+                    if let Some(digest) = self.candidate["lock_sha256"].as_str() {
+                        writeln!(out, "Proposed Cargo.lock SHA-256: {digest}")
+                            .map_err(CommandError::Io)?;
+                    }
+                    if let Some(diff) = &preview.lockfile_diff {
+                        if diff.is_empty() {
+                            writeln!(out, "Cargo.lock would be unchanged.")
+                                .map_err(CommandError::Io)?;
+                        } else {
+                            writeln!(out, "{}", escape_diagnostic_for_terminal(diff))
+                                .map_err(CommandError::Io)?;
+                        }
+                    }
+                }
                 for stage in &self.stages {
                     writeln!(
                         out,
@@ -228,7 +284,12 @@ impl Report {
                     )
                     .map_err(CommandError::Io)?;
                 }
-                writeln!(out, "Gatehouse compare: {}", self.outcome.label())
+                let label = if self.preview.is_some() {
+                    "update-preview"
+                } else {
+                    "compare"
+                };
+                writeln!(out, "Gatehouse {label}: {}", self.outcome.label())
                     .map_err(CommandError::Io)?;
             }
         }

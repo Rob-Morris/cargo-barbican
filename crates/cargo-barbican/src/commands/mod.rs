@@ -110,13 +110,10 @@ fn run_at(
 ) -> Result<ExitCode, CommandError> {
     self_management::validate_pin_option(&cli)?;
     let current_dir = env::current_dir().map_err(CommandError::Io)?;
-    if let Command::Gatehouse {
-        command: crate::cli::GatehouseCommand::Compare(args),
-    } = &cli.command
-    {
+    if let Some(request) = comparison::request(&cli) {
         return comparison::run(
             &cli,
-            args,
+            request,
             &current_dir,
             OffsetDateTime::now_utc(),
             stdout,
@@ -275,11 +272,8 @@ where
     C: CratesIoClient + ?Sized,
     R: CommandRunner + ?Sized,
 {
-    if let Command::Gatehouse {
-        command: crate::cli::GatehouseCommand::Compare(args),
-    } = &cli.command
-    {
-        return comparison::run(&cli, args, current_dir, now, stdout, stderr);
+    if let Some(request) = comparison::request(&cli) {
+        return comparison::run(&cli, request, current_dir, now, stdout, stderr);
     }
     if ioc::is_static(&cli) {
         return ioc::run(&cli, current_dir, now, stdout, stderr)

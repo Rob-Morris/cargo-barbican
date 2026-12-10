@@ -235,6 +235,11 @@ head and base to immutable provider and policy revisions. The controller records
 evidence on its own ref. Execution authority and custody at the first build belong
 to the consumer's isolated runner. [Protected comparison](../user/ci.md#maintainer-dispatched-comparison)
 
+Gatehouse update preview stages an exact Git baseline and resolves a selected
+crates.io version under a qualified Cargo in private storage. Archive
+verification bridges resolution to frozen protected comparison. The preview
+publishes the exact lockfile movement and policy evidence. [Update preview](../user/comparison.md#preview-an-exact-update)
+
 ## Deferred / Non-Sequenced Design Work
 
 ### Full Windows Support (Non-Sequenced)

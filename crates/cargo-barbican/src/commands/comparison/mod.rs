@@ -2,6 +2,7 @@
 mod evaluator;
 mod inputs;
 mod policy;
+mod preview;
 mod releases;
 mod report;
 
@@ -16,7 +17,10 @@ use serde_json::json;
 use super::{
     CheckOutcome, CommandError, assess, audit, inventory, ioc, pin_check, scratch_dir::ScratchDir,
 };
-use crate::cli::{AssessPolicyMode, AuditOutputFormat, Cli, CompareArgs};
+use crate::cli::{
+    AssessPolicyMode, AuditOutputFormat, Cli, Command, CompareArgs, GatehouseCommand,
+    UpdatePreviewArgs,
+};
 use crate::command_runner::CommandRunner;
 use crate::controlled_process::{Budget, err};
 use crate::crates_io_http::DEFAULT_CRATES_IO_BASE_URL;
@@ -46,9 +50,31 @@ impl Write for Diagnostics<'_> {
     }
 }
 
+pub(super) struct Request<'a> {
+    comparison: &'a CompareArgs,
+    preview: Option<&'a UpdatePreviewArgs>,
+}
+
+pub(super) fn request(cli: &Cli) -> Option<Request<'_>> {
+    let Command::Gatehouse { command } = &cli.command else {
+        return None;
+    };
+    match command {
+        GatehouseCommand::Compare(comparison) => Some(Request {
+            comparison,
+            preview: None,
+        }),
+        GatehouseCommand::UpdatePreview(preview) => Some(Request {
+            comparison: &preview.comparison,
+            preview: Some(preview),
+        }),
+        _ => None,
+    }
+}
+
 pub(super) fn run(
     cli: &Cli,
-    args: &CompareArgs,
+    request: Request<'_>,
     current: &Path,
     now: OffsetDateTime,
     stdout: &mut dyn Write,
@@ -56,7 +82,11 @@ pub(super) fn run(
 ) -> Result<ExitCode, CommandError> {
     let mut diagnostics = Diagnostics(Some(stderr));
     let stderr = &mut diagnostics;
-    let mut report = Report::new(args);
+    let args = request.comparison;
+    let mut report = match request.preview {
+        Some(preview) => Report::update_preview(args, &preview.dependency),
+        None => Report::new(args),
+    };
     let budget = match Budget::new(true) {
         Ok(budget) => Arc::new(budget),
         Err(detail) => {
@@ -67,7 +97,7 @@ pub(super) fn run(
             return report.write(args.format, stdout);
         }
     };
-    let result = compare(cli, args, current, now, &budget, &mut report, stderr);
+    let result = compare(cli, request, current, now, &budget, &mut report, stderr);
     if let Err(failure) = result {
         let failure = report
             .check_budget(failure.id, &budget)
@@ -82,27 +112,38 @@ pub(super) fn run(
 
 fn compare(
     cli: &Cli,
-    args: &CompareArgs,
+    request: Request<'_>,
     current: &Path,
     now: OffsetDateTime,
     budget: &Arc<Budget>,
     report: &mut Report,
     log: &mut dyn Write,
 ) -> Result<(), Failure> {
-    let root = crate::toolchain_intake::scaffold_root(
-        &current.join(cli.repo.as_deref().unwrap_or(current)),
-    )
+    let args = request.comparison;
+    let requested_root = current.join(cli.repo.as_deref().unwrap_or(current));
+    let origin = if request.preview.is_some() {
+        // ExactGit will establish the checkout root; the live manifest is outside the preview.
+        requested_root.canonicalize().map_err(err)
+    } else {
+        crate::toolchain_intake::scaffold_root(&requested_root)
+    }
     .map_err(|e| Failure::new("root", Status::Unavailable, "invalid_root", e))?;
-    let candidate = Inputs::candidate(&root, budget).map_err(|e| {
+    let input_error = |e: String| {
         Failure::new(
             "root",
             Status::Unavailable,
             "candidate_inputs_unavailable",
             e,
         )
-    })?;
-    report.candidate = json!(candidate.identity);
-    report.passed("root");
+    };
+    let ordinary_candidate = if request.preview.is_none() {
+        let candidate = Inputs::candidate(&origin, budget).map_err(input_error)?;
+        report.candidate = json!(candidate.identity);
+        report.passed("root");
+        Some(candidate)
+    } else {
+        None
+    };
 
     let baseline_error = |e: String| {
         Failure::new(
@@ -112,39 +153,153 @@ fn compare(
             e,
         )
     };
-    let git = ExactGit::capture(&root, &args.git, budget).map_err(baseline_error)?;
+    let git = ExactGit::capture(&origin, &args.git, budget).map_err(baseline_error)?;
     let commit = git.resolve(&args.base_ref).map_err(baseline_error)?;
     report.baseline["commit"] = json!(commit);
-    let base = Inputs::base(&git, &commit).map_err(baseline_error)?;
+    let staged = request
+        .preview
+        .map(|_| preview::Workspace::capture(&origin, &git, &commit, args))
+        .transpose()
+        .map_err(input_error)?;
+    let (root, cargo_home) = match &staged {
+        Some(staged) => (&staged.root, &staged.cargo_home),
+        None => (&origin, &args.cargo_home),
+    };
+    let base = if staged.is_some() {
+        let base = Inputs::preview(root, budget).map_err(input_error)?;
+        report.passed("root");
+        base
+    } else {
+        Inputs::base(&git, &commit).map_err(baseline_error)?
+    };
     report.baseline["inputs"] = json!(base.identity);
     report.passed("baseline");
 
-    let policy = policy::Authority::capture(cli, args, &root, budget, report)?;
+    let resolution_error = |e: String| {
+        Failure::new(
+            "resolution",
+            Status::Unavailable,
+            "exact_update_unavailable",
+            e,
+        )
+    };
+    let selected = request
+        .preview
+        .map(|request| preview::select(&base.lock, request))
+        .transpose()
+        .map_err(resolution_error)?;
+    if let Some(((current, _), preview)) = selected.as_ref().zip(report.preview.as_mut()) {
+        preview.selected_from = Some(current.to_string());
+    }
+
+    let policy = policy::Authority::capture(cli, args, root, &origin, budget, report)?;
     report.passed("policy");
 
     let evaluator_error =
         |e: String| Failure::new("evaluator", Status::Unavailable, "evaluator_unqualified", e);
-    let scratch =
-        ScratchDir::create("cargo-barbican-compare", false).map_err(|e| evaluator_error(err(e)))?;
+    let ordinary_scratch;
+    let scratch = match &staged {
+        Some(staged) => {
+            staged
+                .prepare_advisories(
+                    &origin,
+                    &args.cargo_home,
+                    &policy.advisory_directories,
+                    budget,
+                )
+                .map_err(evaluator_error)?;
+            staged.evaluator.as_path()
+        }
+        None => {
+            ordinary_scratch = ScratchDir::create("cargo-barbican-compare", false)
+                .map_err(|e| evaluator_error(err(e)))?;
+            ordinary_scratch.path()
+        }
+    };
+    let initial = ordinary_candidate.as_ref().unwrap_or(&base);
+    let resolved;
     let evaluation = Evaluation::capture(
-        &root,
-        &candidate,
+        root,
+        initial,
         policy.release,
         &args.toolchain_bin,
-        &args.cargo_home,
+        cargo_home,
         &args.cargo_deny,
         args.cargo_audit.as_deref(),
-        scratch.path(),
+        scratch,
         budget,
     )
     .map_err(evaluator_error)?;
     report.evaluator = evaluation.identity();
     report.passed("evaluator");
 
+    let (candidate, evaluation) = if let Some((staged, (current, requested))) =
+        staged.as_ref().zip(selected)
+    {
+        let lock_text = || -> Result<String, String> {
+            let bytes =
+                crate::verified_source::read_optional(root, Path::new("Cargo.lock"), budget)?
+                    .ok_or("staged Cargo.lock is missing")?;
+            String::from_utf8(bytes).map_err(err)
+        };
+        let before = lock_text().map_err(resolution_error)?;
+        policy
+            .recheck(cli, root, budget)
+            .map_err(resolution_error)?;
+        if current != requested {
+            evaluation
+                .resolve_preview(&current, requested.version())
+                .map_err(resolution_error)?;
+        }
+        resolved = Inputs::preview(root, budget).map_err(resolution_error)?;
+        if resolved.identity.manifests_sha256 != base.identity.manifests_sha256 {
+            return Err(resolution_error(
+                "staged manifests changed during update resolution".into(),
+            ));
+        }
+        preview::check_resolution(&resolved.lock, &current, &requested)
+            .map_err(resolution_error)?;
+        policy
+            .recheck(cli, root, budget)
+            .map_err(resolution_error)?;
+        let after = lock_text().map_err(resolution_error)?;
+        let diff = if before == after {
+            String::new()
+        } else {
+            super::diff_render::render_unified_file_diff(
+                Path::new("Cargo.lock"),
+                Some(&before),
+                Some(&after),
+            )
+        };
+        let preview = report
+            .preview
+            .as_mut()
+            .expect("update preview has a report");
+        preview.lockfile_changed = Some(before != after);
+        preview.lockfile_diff = Some(diff);
+        report.candidate = json!(resolved.identity);
+        report.passed("resolution");
+
+        let archive_error =
+            |e: String| Failure::new("archives", Status::Unavailable, "archives_unavailable", e);
+        let evaluation = evaluation.bind_candidate(&resolved);
+        evaluation.fetch_preview().map_err(archive_error)?;
+        evaluation.recheck().map_err(archive_error)?;
+        staged
+            .verify_archives(&resolved.lock, budget)
+            .map_err(archive_error)?;
+        report.coverage["cargo_cache_source_bytes"] = json!("verified_locked_archive_digests");
+        report.passed("archives");
+        (&resolved, evaluation)
+    } else {
+        (initial, evaluation)
+    };
+
     let metadata_error =
         |e: String| Failure::new("metadata", Status::Unavailable, "metadata_unavailable", e);
     let metadata_text = evaluation
-        .cargo_metadata_frozen(&root)
+        .cargo_metadata_frozen(root)
         .map_err(|e| metadata_error(err(e)))?;
     let metadata =
         barbican::parse_cargo_metadata(&metadata_text).map_err(|e| metadata_error(err(e)))?;
@@ -171,24 +326,16 @@ fn compare(
     )
     .map_err(|e| Failure::new("age", Status::Unavailable, "evidence_unavailable", e))?;
     report.owner("age", budget, log, |out, errors| {
-        releases.age(
-            &root,
-            &candidate.lock,
-            &base.lock,
-            &commit,
-            now,
-            out,
-            errors,
-        )
+        releases.age(root, &candidate.lock, &base.lock, &commit, now, out, errors)
     })?;
     let manifests = super::loaders::ManifestSource::Captured(&candidate.texts);
     report.owner("inventory", budget, log, |out, _| {
         evaluation
-            .require_root(&root)
+            .require_root(root)
             .and_then(|()| evaluation.recheck())
             .map_err(|reason| CommandError::Io(std::io::Error::other(reason)))?;
         inventory::run_inventory::<evaluator::Evaluation>(
-            &root,
+            root,
             manifests,
             inventory::InventoryGraphSource::Captured(graph),
             now,
@@ -200,10 +347,11 @@ fn compare(
     report.owner("audit", budget, log, |out, errors| {
         audit::run_audit_outcome(
             AuditOutputFormat::Text,
-            &root,
+            root,
             None,
             manifests,
             &evaluation,
+            Some(scratch),
             now,
             out,
             errors,
@@ -229,9 +377,9 @@ fn compare(
         )
     })?;
     report.owner("pins", budget, log, |out, errors| {
-        let configs = super::load_effective_cargo_configs(&root, &args.cargo_home)?;
+        let configs = super::load_effective_cargo_configs(root, cargo_home)?;
         pin_check::enforce_required_reviewed_targets(
-            &root,
+            root,
             manifests,
             &configs,
             "gatehouse compare",
@@ -243,13 +391,14 @@ fn compare(
     if args.ioc {
         report.owner("ioc", budget, log, |out, errors| {
             let ctx = crate::ioc_intake::Context::capture_with_budget(
-                &root,
-                Some(&root),
+                root,
+                Some(root),
                 cli.data_dir.as_deref(),
                 cli.cache_dir.as_deref(),
                 Arc::clone(budget),
             )
-            .map_err(|e| CommandError::Io(std::io::Error::other(e)))?;
+            .map_err(|e| CommandError::Io(std::io::Error::other(e)))?
+            .with_scratch_parent(scratch);
             ioc::gate_outcome(&ctx, now, out, errors)
                 .map_err(|e| CommandError::Io(std::io::Error::other(e)))
         })?;
@@ -258,7 +407,7 @@ fn compare(
     let custody_error =
         |e: String| Failure::new("custody", Status::Unavailable, "inputs_changed", e);
     if candidate.identity
-        != Inputs::candidate(&root, budget)
+        != Inputs::candidate(root, budget)
             .map_err(custody_error)?
             .identity
     {
@@ -266,7 +415,7 @@ fn compare(
             "candidate lock or manifests changed during comparison".into(),
         ));
     }
-    policy.recheck(cli, &root, budget).map_err(custody_error)?;
+    policy.recheck(cli, root, budget).map_err(custody_error)?;
     evaluation.recheck().map_err(custody_error)?;
 
     report.passed("custody");

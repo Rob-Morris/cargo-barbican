@@ -61,6 +61,7 @@ pub(crate) struct Context {
     pub stores: Stores,
     pub budget: Arc<Budget>,
     explicit_origin: bool,
+    scratch_parent: Option<PathBuf>,
 }
 impl Context {
     pub fn capture(
@@ -110,7 +111,19 @@ impl Context {
             stores,
             budget,
             explicit_origin: repo.is_some(),
+            scratch_parent: None,
         })
+    }
+    pub(crate) fn with_scratch_parent(mut self, parent: &Path) -> Self {
+        self.scratch_parent = Some(parent.to_owned());
+        self
+    }
+    pub(super) fn source_stage(&self) -> Result<crate::verified_source::Stage> {
+        use crate::verified_source::Stage;
+        match &self.scratch_parent {
+            Some(parent) => Stage::in_parent(parent),
+            None => Stage::new(),
+        }
     }
     pub fn check(&self) -> Result<()> {
         self.budget.check()?;

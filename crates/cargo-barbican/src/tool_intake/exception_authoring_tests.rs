@@ -459,6 +459,89 @@ fn exception_authoring_refuses_missing_deadline_unsafe_paths_wrong_binding_and_d
 }
 
 #[test]
+fn ioc_exception_distinguishes_duplicate_records_from_a_stale_policy() {
+    use barbican::ioc;
+
+    let mut f = Fixture::new(true);
+    let root = f.ctx.current.clone();
+    let deny = root.join("deny.toml");
+    fs::write(&deny, "[advisories]\nyanked = \"deny\"\n").unwrap();
+    f.refresh();
+    let (_, approved_policy) = super::super::policy::origin_binding(&f.ctx).unwrap();
+    let source = ioc::Source {
+        name: "harmless".into(),
+        version: "1.0.0".into(),
+        origin: ioc::Origin::CratesIo {
+            archive_sha256: hash("archive"),
+        },
+    };
+    let mut scan = ioc::ScanAccumulator::new(source).unwrap();
+    let scope = ioc::Scope {
+        build_script_paths: BTreeSet::from(["build.rs".into()]),
+        ..Default::default()
+    };
+    scan.scan_file(
+        "build.rs",
+        b"// Illustrative text: Command::new(",
+        &scope,
+        &mut ioc::ScanBudget::default(),
+    )
+    .unwrap();
+    let mut review = ioc::parse_review(&ioc::scaffold_review(&scan.finish(None)).unwrap()).unwrap();
+    review.reviewer = "Fixture reviewer".into();
+    review.reviewed_at_utc = Some(f.ctx.now);
+    review.conclusion = ioc::Conclusion::FalsePositive;
+    review.rationale = "The command pattern appears in inert example text only.".into();
+    let review = ioc::render_review(&review).unwrap();
+    let record_path = "reviews/ioc-grant.json";
+    let duplicate_path = "reviews/duplicate-grant.json";
+    fs::write(root.join("reviews/ioc.md"), &review).unwrap();
+    let grant = serde_json::json!({
+        "record_kind": "ioc",
+        "schema_version": 1,
+        "subject_id": f.stored.review.subject_id,
+        "policy_sha256": approved_policy,
+        "record": "reviews/ioc.md",
+        "record_sha256": ioc::digest(review.as_bytes()),
+    });
+    fs::write(root.join(record_path), serde_json::to_vec(&grant).unwrap()).unwrap();
+    fs::copy(root.join(record_path), root.join(duplicate_path)).unwrap();
+
+    let mut config = super::super::policy::configuration(&f.ctx).unwrap();
+    config.tools.exception_records = vec![record_path.into()];
+    let (_, grants) =
+        super::super::policy::load_exceptions(&f.ctx, &config, &approved_policy, &f.ctx.budget)
+            .unwrap();
+    assert_eq!(grants.len(), 1);
+
+    config.tools.exception_records.push(duplicate_path.into());
+    let duplicate =
+        super::super::policy::load_exceptions(&f.ctx, &config, &approved_policy, &f.ctx.budget)
+            .unwrap_err();
+    assert!(duplicate.contains("duplicate tool IOC exception \"reviews/duplicate-grant.json\""));
+    assert!(duplicate.contains("Remove the redundant reference"));
+
+    config.tools.exception_records.pop();
+    fs::write(
+        &deny,
+        "[advisories]\n# Existing yanks are denied.\nyanked = \"deny\"\n",
+    )
+    .unwrap();
+    f.refresh();
+    let (_, current_policy) = super::super::policy::origin_binding(&f.ctx).unwrap();
+    let stale =
+        super::super::policy::load_exceptions(&f.ctx, &config, &current_policy, &f.ctx.budget)
+            .unwrap_err();
+    assert!(stale.contains(
+        "tool IOC exception \"reviews/ioc-grant.json\" binds a different origin policy digest"
+    ));
+    assert!(stale.contains("collect a fresh tool review"));
+    assert!(stale.contains(&format!(
+        "approved {approved_policy}, current {current_policy}"
+    )));
+}
+
+#[test]
 fn exception_authoring_cli_kind_contract() {
     use crate::cli::Cli;
     use clap::Parser;

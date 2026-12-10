@@ -163,6 +163,17 @@ review after changing policy, and retain independent advisory, age, yank,
 checksum, coverage, licence and source blockers. See [exact IOC review](ioc.md)
 for selectors, record completion and revocation.
 
+An existing grant must match the current origin policy digest. Even a comment
+change in `deny.toml` changes that digest. If Barbican reports a stale grant,
+compare the current digest in the diagnostic with `policy_sha256` in each
+referenced record. Remove the stale references from `[tools].exception_records`
+together, then collect a fresh tool review for each affected tool under the
+current policy. Review each still-needed IOC grant and publish it with
+`tool exception REVIEW_ID --ioc --record PATH`. Renew other grants through the
+[age and advisory authoring flow](#review-an-age-or-assigned-advisory-finding).
+If Barbican reports a duplicate, remove the redundant reference and keep the
+intended grant.
+
 ## Complete and explicitly accept the assessment
 
 The generated template names the exact review. Complete every `Response:` field,

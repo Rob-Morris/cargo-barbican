@@ -23,11 +23,12 @@ env:
 
 jobs:
   verify:
-    name: verify (dogfooded gate, ${{ matrix.os }})
+    name: verify (${{ matrix.os }}, lane ${{ matrix.lane }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-26]
+        lane: ${{ fromJSON(inputs.qualify-all-evaluators && '[1,2]' || '[1]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -47,6 +48,8 @@ jobs:
           rustup default 1.95.0
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
         if: inputs.use-cache
+        with:
+          save-if: ${{ matrix.lane == 1 }}
       - name: Cache audit tools
         if: inputs.use-cache
         id: tool-cache
@@ -63,17 +66,22 @@ jobs:
       - name: Add audit tools to PATH
         run: echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
       - name: Fetch dependencies for every target platform
+        if: matrix.lane == 1
         # The gate resolves frozen cross-platform cargo metadata, which needs
         # every platform's crates in the local cache — including ones a build
         # on this runner never downloads (e.g. Windows-only crates). Plain
         # `cargo fetch` with no --target populates them all.
         run: cargo fetch --locked
-      - run: sh scripts/verify.sh
+      - if: matrix.lane == 1
+        run: sh scripts/verify.sh
       - name: Required real-scanner adoption journey
+        if: matrix.lane == 1
         run: sh scripts/verify-adoption.sh
       - name: Qualify native Rust evaluators on this host
         if: inputs.qualify-all-evaluators
-        run: python3 -B scripts/verify-native-rust-matrix.py
+        env:
+          LANE: ${{ matrix.lane }}
+        run: python3 -B scripts/verify-native-rust-matrix.py --shard "$LANE"
       - name: Verify Cargo tools using the default evaluator
         if: ${{ !inputs.qualify-all-evaluators }}
         run: sh scripts/verify-cargo-tools.sh

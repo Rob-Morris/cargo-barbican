@@ -151,8 +151,19 @@ pub(crate) fn load_exceptions(
         use super::ioc_exception::{DecodedException, decode_exception, read_record};
         match decode_exception(&bytes, |path| read_record(ctx, Path::new(path), budget))? {
             DecodedException::Ioc(exception) => {
-                if exception.policy_sha256 != *policy_sha256 || !ioc_exceptions.insert(exception) {
-                    return Err("duplicate or wrong-policy tool IOC exception".into());
+                if exception.policy_sha256 != *policy_sha256 {
+                    return Err(format!(
+                        "tool IOC exception {path:?} binds a different origin policy digest (approved {}, current {policy_sha256}). \
+                         Remove stale references from [tools].exception_records, collect a fresh tool review, \
+                         and republish only grants that still apply",
+                        exception.policy_sha256
+                    ));
+                }
+                if !ioc_exceptions.insert(exception) {
+                    return Err(format!(
+                        "duplicate tool IOC exception {path:?}. \
+                         Remove the redundant reference from [tools].exception_records"
+                    ));
                 }
             }
             DecodedException::Tool(exception) => {

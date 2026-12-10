@@ -73,6 +73,7 @@ if [ "$MODE" != skip ]; then
   sh scripts/tests/check_release_tag_test.sh
   python3 -B scripts/tests/install_barbican_test.py
   python3 -B scripts/tests/release_protocol_test.py
+  python3 -B scripts/tests/native_rust_matrix_test.py
   sh scripts/tests/verify_branch_guard_test.sh
   cargo clippy --workspace --all-targets --locked -- -D warnings
 fi

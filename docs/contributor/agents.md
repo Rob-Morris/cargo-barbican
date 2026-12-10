@@ -111,6 +111,7 @@ current implemented surface is:
 - `cargo barbican gatehouse pre-release`
 - `cargo barbican gatehouse policy-check`
 - `cargo barbican gatehouse compare`
+- Direct trusted `cargo-barbican gatehouse update-preview` for a committed baseline and one exact crates.io version
 - `cargo barbican toolchain check`
 - Direct trusted `cargo-barbican toolchain review`, `accept`, `install`,
   `adopt`, `installation-check`, `admission-check`, `activate` and

@@ -13,13 +13,21 @@ pub(super) struct ScratchDir {
 
 impl ScratchDir {
     pub(super) fn create(prefix: &str, preserve: bool) -> Result<Self, std::io::Error> {
+        Self::create_in(&std::env::temp_dir(), prefix, preserve)
+    }
+
+    pub(super) fn create_in(
+        parent: &Path,
+        prefix: &str,
+        preserve: bool,
+    ) -> Result<Self, std::io::Error> {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
+        let path = parent.join(format!(
             "{prefix}-{timestamp}-{}",
             NEXT_ID.fetch_add(1, Ordering::Relaxed)
         ));

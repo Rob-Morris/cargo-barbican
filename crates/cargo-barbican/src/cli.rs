@@ -595,6 +595,8 @@ pub(crate) enum GatehouseCommand {
         after_help = "Run the verified Barbican binary with 'toolchain evaluator-versions' to list exact Rust versions eligible for protected comparison."
     )]
     Compare(CompareArgs),
+    /// Preview one exact crates.io update against a committed baseline without building
+    UpdatePreview(UpdatePreviewArgs),
     #[command(
         about = "Assess an explicit baseline, then refresh drifted registry pins without approving review"
     )]
@@ -989,7 +991,7 @@ pub(crate) struct CompareArgs {
     /// Absolute bin directory of the physical, preinstalled toolchain matching the approved exact pin
     #[arg(long)]
     pub toolchain_bin: PathBuf,
-    /// Absolute protected Cargo home with the dependencies already cached
+    /// Absolute protected Cargo home with advisory data and, for compare, cached dependencies
     #[arg(long)]
     pub cargo_home: PathBuf,
     /// Absolute path to the reviewed preinstalled cargo-deny executable
@@ -1003,6 +1005,17 @@ pub(crate) struct CompareArgs {
     pub ioc: bool,
     #[arg(long, value_enum, default_value = "text")]
     pub format: AuditOutputFormat,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct UpdatePreviewArgs {
+    /// Exact requested crates.io version, as CRATE@VERSION
+    pub dependency: String,
+    /// Current locked version when CRATE appears at more than one version
+    #[arg(long)]
+    pub from: Option<String>,
+    #[command(flatten)]
+    pub comparison: CompareArgs,
 }
 
 #[derive(Debug, Args)]

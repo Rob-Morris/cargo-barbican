@@ -170,6 +170,7 @@ pub(super) fn policy_digest(
 pub(super) struct Authority {
     pub root: PathBuf,
     pub release: &'static str,
+    pub advisory_directories: Vec<&'static str>,
     digest: Sha256Digest,
     checker: Executable,
     pin: Option<String>,
@@ -180,6 +181,7 @@ impl Authority {
         cli: &Cli,
         args: &CompareArgs,
         root: &Path,
+        origin: &Path,
         budget: &Budget,
         report: &mut Report,
     ) -> std::result::Result<Self, Failure> {
@@ -196,9 +198,13 @@ impl Authority {
                 "comparison requires the standard crates.io API",
             ));
         }
-        let policy = external_policy_root(&args.policy_dir, root).map_err(policy_error)?;
+        let policy = external_policy_root(&args.policy_dir, origin).map_err(policy_error)?;
+        external_policy_root(&policy, root).map_err(policy_error)?;
         if args.ioc {
-            check_ioc_stores(cli, root, &policy).map_err(policy_error)?;
+            check_ioc_stores(cli, origin, &policy).map_err(policy_error)?;
+            if root != origin {
+                check_ioc_stores(cli, root, &policy).map_err(policy_error)?;
+            }
         }
         let policy_digest =
             policy_digest(&policy, root, cli.approved_barbican_pin.is_none(), budget).map_err(
@@ -247,6 +253,7 @@ impl Authority {
             ));
         }
         let (pin, source) = if let Some(path) = &cli.approved_barbican_pin {
+            protected_selector(path, origin).map_err(policy_error)?;
             protected_selector(path, root).map_err(policy_error)?;
             (
                 Some(self_management::approved_pin(path, root).map_err(|e| policy_error(err(e)))?),
@@ -264,7 +271,7 @@ impl Authority {
             budget,
         )
         .map_err(policy_error)?;
-        if checker.path.starts_with(root) {
+        if checker.path.starts_with(origin) || checker.path.starts_with(root) {
             return Err(Failure::new(
                 "policy",
                 Status::Rejected,
@@ -302,9 +309,20 @@ impl Authority {
             )
         })?
         .release;
+        let mut advisory_directories = Vec::new();
+        if audit_policy
+            .checks
+            .contains(&barbican::CargoDenyCheck::Advisories)
+        {
+            advisory_directories.push("advisory-dbs");
+        }
+        if audit_policy.uses_cargo_audit() {
+            advisory_directories.push("advisory-db");
+        }
         Ok(Self {
             release,
             root: policy,
+            advisory_directories,
             digest: policy_digest,
             checker,
             pin,
